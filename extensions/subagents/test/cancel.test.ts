@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import {
 	createEventBus,
+	ForegroundController,
 	type ExtensionAPI,
 	type ExtensionToolContext,
 	type ToolDefinition,
@@ -70,8 +71,16 @@ function fixture(blockCleanup: boolean) {
 			],
 		};
 	};
-	const cancel = (ids: string[], signal?: AbortSignal) =>
-		tools.get("subagent_cancel")!.execute("cancel", { ids }, signal, undefined, {} as ExtensionToolContext);
+	const foreground = new ForegroundController();
+	const cancel = async (ids: string[], signal?: AbortSignal) => {
+		const receipts: Array<() => void> = [];
+		const result = await tools.get("subagent_cancel")!.execute("cancel", { ids }, signal, undefined, {
+			foreground,
+			onResultCommitted: (receipt: () => void) => receipts.push(receipt),
+		} as ExtensionToolContext);
+		for (const receipt of receipts) receipt();
+		return result;
+	};
 	return { scheduler, prepared, cancel, release };
 }
 
@@ -91,6 +100,28 @@ test("completed cancellation returns final results", async () => {
 	}
 });
 
+test("failed cleanup remains uncollected in the scheduler and returned state", async () => {
+	const f = fixture(false);
+	const child = f.prepared(0);
+	const prepared = {
+		...child,
+		contributions: child.contributions.map((contribution) => ({
+			...contribution,
+			async dispose() {
+				throw new Error("Cleanup failed");
+			},
+		})),
+	};
+	try {
+		await f.scheduler.admit({ batchId: child.spec.batchId, background: true, prepared: [prepared] });
+		const result = await f.cancel([child.spec.id]);
+		expect(result.details).toMatchObject({ targets: [{ state: "failed", collected: false }] });
+		expect(f.scheduler.targets([child.spec.id])[0]).toMatchObject({ state: "failed", collected: false });
+	} finally {
+		await f.scheduler.shutdown();
+	}
+});
+
 test("pending cancellation retains runs and concurrency until cleanup finishes", async () => {
 	vi.useFakeTimers();
 	const f = fixture(true);
@@ -104,7 +135,7 @@ test("pending cancellation retains runs and concurrency until cleanup finishes",
 		expect(result.details).toMatchObject({ timedOut: true });
 		expect(result.details).not.toHaveProperty("error");
 		expect(result.content).toEqual(
-			expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining("still in progress") })]),
+			expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining("Cancellation continues") })]),
 		);
 		expect(f.scheduler.targets(ids).map((child) => child.state)).toEqual(["running", "queued"]);
 		expect(f.scheduler.targets(ids).every((child) => !child.collected)).toBe(true);

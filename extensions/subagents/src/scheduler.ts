@@ -11,6 +11,7 @@ import {
 	writeChildInput,
 	writeChildStatus,
 } from "./artifacts.ts";
+import { MAX_RETAINED_SUBAGENTS } from "./config.ts";
 import { SYSTEM_PROMPT } from "./prompt.ts";
 import { runChild } from "./runner.ts";
 import type {
@@ -29,6 +30,8 @@ import type {
 } from "./types.ts";
 
 interface ChildRecord {
+	references: number;
+	wake: boolean;
 	prepared: PreparedCommission;
 	artifacts: RunArtifacts;
 	artifactErrors: string[];
@@ -42,12 +45,14 @@ interface ChildRecord {
 	progress?: ChildProgress;
 	usage?: ChildUsage;
 	toolCalls?: readonly ChildToolCall[];
+	totalToolCalls?: number;
 	result?: ChildExecutionResult;
 	control?: ManagedChildControl;
 	latestText?: string;
 	collected: boolean;
 	notified: boolean;
 	messages: ChildMessage[];
+	nextMessage: number;
 }
 
 interface BatchRecord {
@@ -95,6 +100,7 @@ export class SubagentScheduler {
 		const persistent = !input.prepared[0].spec.privacy.clientZdr;
 		let artifacts: BatchArtifacts | undefined;
 		try {
+			this.reserve(input.prepared.length);
 			artifacts = createBatchArtifacts({
 				batchId: input.batchId,
 				label: input.prepared.length === 1 ? input.prepared[0].spec.label : "batch",
@@ -104,6 +110,8 @@ export class SubagentScheduler {
 			const children = input.prepared.map((prepared) => {
 				const childArtifacts = createChildArtifacts(artifacts as BatchArtifacts, prepared);
 				const record: ChildRecord = {
+					references: 0,
+					wake: true,
 					prepared,
 					artifacts: childArtifacts,
 					artifactErrors: [],
@@ -112,6 +120,7 @@ export class SubagentScheduler {
 					collected: false,
 					notified: false,
 					messages: [],
+					nextMessage: 0,
 				};
 				writeChildInput(childArtifacts, prepared);
 				writeChildStatus(childArtifacts, childView(record));
@@ -152,6 +161,74 @@ export class SubagentScheduler {
 		}
 	}
 
+	private reserve(count: number): void {
+		if (count > MAX_RETAINED_SUBAGENTS)
+			throw new Error(`At most ${MAX_RETAINED_SUBAGENTS} subagents can be retained.`);
+		const evictable = [...this.children.values()]
+			.filter(
+				(child) =>
+					childSettled(child) &&
+					child.collected &&
+					child.references === 0 &&
+					this.batches.get(child.prepared.spec.batchId)?.finishedAt !== undefined &&
+					!child.messages.some((message) => message.direction === "child" && !message.delivered),
+			)
+			.sort((a, b) => a.finishedAt! - b.finishedAt!);
+		const needed = Math.max(0, this.children.size + count - MAX_RETAINED_SUBAGENTS);
+		if (evictable.length < needed)
+			throw new Error("Subagent capacity is full. Collect outstanding results before starting more.");
+		for (const child of evictable.slice(0, needed)) {
+			const id = child.prepared.spec.id;
+			this.children.delete(id);
+			const batch = this.batches.get(child.prepared.spec.batchId)!;
+			batch.children = batch.children.filter((entry) => entry !== child);
+			if (!batch.children.length) this.batches.delete(batch.id);
+		}
+	}
+
+	retain(ids: readonly string[]): () => void {
+		const records = [...new Set(ids)].map((id) => this.record(id));
+		for (const record of records) record.references++;
+		return () => {
+			for (const record of records) record.references--;
+		};
+	}
+
+	canNotify(ids: readonly string[]): boolean {
+		return ids.every((id) => this.record(id).wake);
+	}
+
+	mute(): void {
+		for (const record of this.children.values()) record.wake = false;
+		this.changed();
+	}
+
+	isSettled(ids: readonly string[]): boolean {
+		return ids.every((id) => childSettled(this.record(id)));
+	}
+
+	hasHandoff(ids: readonly string[]): boolean {
+		const records = ids.map((id) => this.record(id));
+		return (
+			records.every(childSettled) ||
+			records.some(
+				(child) =>
+					(childSettled(child) && !child.collected) ||
+					child.messages.some((message) => message.direction === "child" && !message.delivered),
+			)
+		);
+	}
+
+	requestCancel(ids: readonly string[]): void {
+		const records = [...new Set(ids)].map((id) => this.record(id));
+		for (const child of records) {
+			child.wake = false;
+			if (child.state === "queued" && !child.cancelling) void this.cancelQueued(child);
+			else if (child.state === "running") child.controller?.abort();
+		}
+		this.changed();
+	}
+
 	list(): BatchView[] {
 		return [...this.batches.values()].map(batchView);
 	}
@@ -180,19 +257,18 @@ export class SubagentScheduler {
 
 	acknowledge(ids: readonly string[]): void {
 		for (const id of ids) {
-			const child = this.record(id);
-			if (childSettled(child)) child.collected = true;
+			const child = this.children.get(id);
+			if (child && childSettled(child)) child.collected = true;
 		}
 		this.changed();
 	}
 
-	notices(): Array<{ child: ChildView; completion: boolean; messages: ChildMessage[]; error?: string }> {
+	notices(
+		automatic = false,
+	): Array<{ child: ChildView; completion: boolean; messages: ChildMessage[]; error?: string }> {
 		return [...this.children.values()].flatMap((record) => {
-			const completion =
-				this.batches.get(record.prepared.spec.batchId)?.background === true &&
-				childSettled(record) &&
-				!record.collected &&
-				!record.notified;
+			if (automatic && !record.wake) return [];
+			const completion = childSettled(record) && !record.collected && !record.notified;
 			const messages = record.messages.filter((message) => message.direction === "child" && !message.delivered);
 			return completion || messages.length
 				? [
@@ -208,7 +284,8 @@ export class SubagentScheduler {
 	}
 
 	markNotified(id: string, completion: boolean, messages: readonly ChildMessage[]): void {
-		const child = this.record(id);
+		const child = this.children.get(id);
+		if (!child) return;
 		if (completion) child.notified = true;
 		for (const message of messages) message.delivered = true;
 		this.changed();
@@ -224,8 +301,7 @@ export class SubagentScheduler {
 			);
 		if (child.finishing)
 			throw new Error("Child has finished execution and is cleaning up; collect its result with subagent_wait.");
-		const message: ChildMessage = { direction: "parent", text, createdAt: Date.now(), delivered: false };
-		child.messages.push(message);
+		const message = appendMessage(child, { direction: "parent", text, createdAt: Date.now(), delivered: false });
 		this.changed();
 		if (!child.control) return "Queued until startup.";
 		await this.deliver(child, message);
@@ -295,13 +371,9 @@ export class SubagentScheduler {
 		const selected = new Set(ids.map((id) => this.record(id)));
 		signal?.throwIfAborted();
 
-		const queued: Promise<void>[] = [];
-		for (const child of selected) {
-			if (child.state === "queued") queued.push(this.cancelQueued(child));
-			else if (child.state === "running") child.controller?.abort();
-		}
+		this.requestCancel(ids);
 		try {
-			await Promise.all([...queued, this.wait(ids, signal, onChange)]);
+			await this.wait(ids, signal, onChange);
 		} catch (error) {
 			if (signal?.aborted) {
 				throw new Error("Stopped waiting for cancellation; child cleanup continues in the background.");
@@ -316,7 +388,9 @@ export class SubagentScheduler {
 	async shutdown(): Promise<void> {
 		if (!this.accepting) return;
 		this.accepting = false;
-		const active = [...this.children.values()].filter((child) => child.state === "queued" || child.state === "running");
+		const active = [...this.children.values()].filter(
+			(child) => child.state === "queued" || child.state === "running",
+		);
 		if (active.length === 0) return;
 		await this.cancel(active.map((child) => child.prepared.spec.id));
 	}
@@ -364,12 +438,19 @@ export class SubagentScheduler {
 					systemPrompt: SYSTEM_PROMPT,
 					onControl: (control) => {
 						child.control = control;
-						for (const message of child.messages.filter((entry) => entry.direction === "parent" && !entry.delivered)) {
+						for (const message of child.messages.filter(
+							(entry) => entry.direction === "parent" && !entry.delivered,
+						)) {
 							deliveries.push(this.deliver(child, message).catch(() => {}));
 						}
 					},
 					onMessage: (text) => {
-						child.messages.push({ direction: "child", text, createdAt: Date.now(), delivered: false });
+						try {
+							appendMessage(child, { direction: "child", text, createdAt: Date.now(), delivered: false });
+						} catch (error) {
+							recordArtifactError(child, "message delivery", error);
+							controller.abort();
+						}
 						this.changed();
 					},
 				},
@@ -378,6 +459,7 @@ export class SubagentScheduler {
 					child.progress = update.progress;
 					child.usage = update.usage;
 					child.toolCalls = update.toolCalls;
+					child.totalToolCalls = update.totalToolCalls;
 					child.latestText = update.latestText;
 					try {
 						writeChildStatus(child.artifacts, childView(child));
@@ -420,6 +502,7 @@ export class SubagentScheduler {
 		child.progress = result.progress;
 		child.usage = result.usage;
 		child.toolCalls = result.toolCalls;
+		child.totalToolCalls = result.totalToolCalls;
 		child.state = result.outcome;
 		child.finishedAt = Date.now();
 		try {
@@ -431,6 +514,8 @@ export class SubagentScheduler {
 			child.artifacts.outputPath = undefined;
 		}
 
+		child.latestText = undefined;
+		child.prepared = { ...child.prepared, contributions: [], workspaceChildren: undefined };
 		this.running -= 1;
 		this.finalizeParent(child);
 		this.changed();
@@ -440,6 +525,8 @@ export class SubagentScheduler {
 	private async cancelQueued(child: ChildRecord): Promise<void> {
 		if (child.state !== "queued" || child.cancelling) return;
 		child.cancelling = true;
+		const queuedIndex = this.queue.indexOf(child);
+		if (queuedIndex >= 0) this.queue.splice(queuedIndex, 1);
 		child.result = cancelledResult(child.createdAt);
 		for (const message of child.messages) {
 			if (message.direction === "parent" && !message.delivered)
@@ -462,6 +549,7 @@ export class SubagentScheduler {
 			child.state = "failed";
 			child.artifacts.outputPath = undefined;
 		}
+		child.prepared = { ...child.prepared, contributions: [], workspaceChildren: undefined };
 		this.finalizeParent(child);
 		this.changed();
 	}
@@ -562,7 +650,7 @@ function childView(record: ChildRecord, detailed = true): ChildView {
 			: undefined,
 		usage: record.usage ? { ...record.usage } : undefined,
 		toolCalls: (detailed ? record.toolCalls : record.toolCalls?.slice(-1))?.map((tool) => ({ ...tool })),
-		totalToolCalls: record.toolCalls?.length ?? 0,
+		totalToolCalls: record.totalToolCalls ?? record.toolCalls?.length ?? 0,
 		latestText: record.latestText,
 		collected: record.collected,
 		messages: detailed ? record.messages.map((message) => ({ ...message })) : undefined,
@@ -681,4 +769,17 @@ async function disposePrepared(prepared: readonly PreparedCommission[]): Promise
 		}
 	}
 	if (firstError) throw firstError;
+}
+
+function appendMessage(child: ChildRecord, message: Omit<ChildMessage, "id">): ChildMessage {
+	const bytes = () =>
+		child.messages.reduce((total, entry) => total + Buffer.byteLength(entry.text), Buffer.byteLength(message.text));
+	while (child.messages.length >= 128 || bytes() > 262_144) {
+		const index = child.messages.findIndex((entry) => entry.delivered);
+		if (index < 0) throw new Error("Subagent message capacity exceeded; unread messages remain available.");
+		child.messages.splice(index, 1);
+	}
+	const stored = { ...message, id: child.nextMessage++ };
+	child.messages.push(stored);
+	return stored;
 }

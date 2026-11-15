@@ -10,9 +10,7 @@ import { SubagentScheduler } from "../../../extensions/subagents/src/scheduler.t
 import type { ChildView } from "../../../extensions/subagents/src/types.ts";
 
 const { createHarness, createTestUiContext } = await import(
-	pathToFileURL(
-		join(process.env.PI_BACKGROUND_CHECKOUT!, "packages/coding-agent/test/suite/harness.ts"),
-	).href
+	pathToFileURL(join(process.env.PI_BACKGROUND_CHECKOUT!, "packages/coding-agent/test/suite/harness.ts")).href
 );
 const harnesses: Awaited<ReturnType<typeof createHarness>>[] = [];
 afterEach(async () => {
@@ -86,56 +84,50 @@ test.each([false, true])(
 	},
 );
 
-test.each([false, true])(
-	"Subagent notices and shell completion each arrive once (reversed=%s)",
-	async (reversed) => {
-		// Exercise the real delivery module; no child process or provider is launched.
-		const scheduler = new SubagentScheduler(1);
-		let ready = false;
-		const child: ChildView = {
-			kind: "child",
-			id: "synthetic-child",
-			batchId: "synthetic-batch",
-			index: 0,
-			label: "Synthetic child",
-			task: "Synthetic work",
-			state: "completed",
-			cwd: "/synthetic",
-			provider: "faux",
-			model: "faux",
-			modelSource: "inherited",
-			tools: [],
-			capabilities: [],
-			createdAt: 1,
-			finishedAt: 2,
-		};
-		vi.spyOn(scheduler, "runs").mockImplementation(() => (ready ? [child] : []));
-		vi.spyOn(scheduler, "notices").mockImplementation(() =>
-			ready ? [{ child, completion: true, messages: [] }] : [],
-		);
-		const notified = vi.spyOn(scheduler, "markNotified").mockImplementation(() => {
-			ready = false;
-		});
-		const { h, finish } = await setup((pi) => registerBackgroundRuns(pi, scheduler), reversed);
-		h.setResponses([
-			call("bash", { command: "synthetic", background: true }),
-			async () => {
-				ready = true;
-				await finish();
-				return answer("Other work finished.");
-			},
-			answer("Used the shell result."),
-			answer("Received the child notice."),
-		]);
-		await h.session.prompt("Run the synthetic shell task.");
-		await vi.waitFor(() => {
-			expect(h.getPendingResponseCount()).toBe(0);
-			expect(h.session.isIdle).toBe(true);
-		});
-		const custom = h.session.messages.filter((m) => m.role === "custom");
-		expect(custom.filter((m) => m.customType === "background-result")).toHaveLength(1);
-		expect(custom.filter((m) => m.customType === "subagent-update")).toHaveLength(1);
-		expect(notified).toHaveBeenCalledTimes(1);
-		expect(h.eventsOfType("agent_start")).toHaveLength(2);
-	},
-);
+test.each([false, true])("Subagent notices and shell completion each arrive once (reversed=%s)", async (reversed) => {
+	// Exercise the real delivery module; no child process or provider is launched.
+	const scheduler = new SubagentScheduler(1);
+	let ready = false;
+	const child: ChildView = {
+		kind: "child",
+		id: "synthetic-child",
+		batchId: "synthetic-batch",
+		index: 0,
+		label: "Synthetic child",
+		task: "Synthetic work",
+		state: "completed",
+		cwd: "/synthetic",
+		provider: "faux",
+		model: "faux",
+		modelSource: "inherited",
+		tools: [],
+		capabilities: [],
+		createdAt: 1,
+		finishedAt: 2,
+	};
+	vi.spyOn(scheduler, "runs").mockImplementation(() => (ready ? [child] : []));
+	vi.spyOn(scheduler, "notices").mockImplementation(() => (ready ? [{ child, completion: true, messages: [] }] : []));
+	const notified = vi.spyOn(scheduler, "markNotified").mockImplementation(() => {
+		ready = false;
+	});
+	const { h, finish } = await setup((pi) => registerBackgroundRuns(pi, scheduler), reversed);
+	h.setResponses([
+		call("bash", { command: "synthetic", background: true }),
+		async () => {
+			ready = true;
+			await finish();
+			return answer("Other work finished.");
+		},
+		answer("Used the shell and child handoffs."),
+	]);
+	await h.session.prompt("Run the synthetic shell task.");
+	await vi.waitFor(() => {
+		expect(h.getPendingResponseCount()).toBe(0);
+		expect(h.session.isIdle).toBe(true);
+	});
+	const custom = h.session.messages.filter((m) => m.role === "custom");
+	expect(custom.filter((m) => m.customType === "background-result")).toHaveLength(1);
+	expect(custom.filter((m) => m.customType === "subagent-update")).toHaveLength(1);
+	expect(notified).toHaveBeenCalledTimes(1);
+	expect(h.eventsOfType("agent_start")).toHaveLength(1);
+});

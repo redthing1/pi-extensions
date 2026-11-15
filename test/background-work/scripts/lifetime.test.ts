@@ -8,9 +8,7 @@ import background from "../../../extensions/background-work/index.ts";
 import { Jobs } from "../../../extensions/background-work/jobs.ts";
 
 const { createHarness, createTestUiContext, getToolResult, getMessageText } = await import(
-	pathToFileURL(
-		join(process.env.PI_BACKGROUND_CHECKOUT!, "packages/coding-agent/test/suite/harness.ts"),
-	).href
+	pathToFileURL(join(process.env.PI_BACKGROUND_CHECKOUT!, "packages/coding-agent/test/suite/harness.ts")).href
 );
 const harnesses: Awaited<ReturnType<typeof createHarness>>[] = [];
 const owners: Jobs[] = [];
@@ -65,11 +63,17 @@ async function controlled(abortDiagnostic = "aborted") {
 			undefined,
 			detached,
 		);
-	return { owner, start, finish: (name: string) => pending.get(name)!(), launches: () => launches };
+	return {
+		owner,
+		release: () => h.session.extensionRunner.createContext().foreground.release(),
+		start,
+		finish: (name: string) => pending.get(name)!(),
+		launches: () => launches,
+	};
 }
 
 test("admission reserves capacity for foreground and background launches", async () => {
-	const { owner, start, launches } = await controlled();
+	const { owner, release, start, launches } = await controlled();
 	const foreground = await start("foreground", false);
 	const jobs = await Promise.all(Array.from({ length: 7 }, (_, n) => start(String(n))));
 	await expect(start("excess")).rejects.toThrow("At most 8");
@@ -84,8 +88,8 @@ test("admission reserves capacity for foreground and background launches", async
 });
 
 test("foreground work automatically promotes once without restarting its invocation", async () => {
-	const { owner, start, finish, launches } = await controlled();
-	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	const { owner, release, start, finish, launches } = await controlled();
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
 	const job = await start("foreground", false);
 	await vi.advanceTimersByTimeAsync(29_999);
 	expect(job.background).toBe(false);
@@ -100,7 +104,7 @@ test("foreground work automatically promotes once without restarting its invocat
 });
 
 test("retention evicts delivered records only and never silently loses pending results", async () => {
-	const { owner, start, finish } = await controlled();
+	const { owner, release, start, finish } = await controlled();
 	for (let n = 0; n < 64; n++) {
 		const job = await start(String(n));
 		finish(String(n));
@@ -118,18 +122,18 @@ test("retention evicts delivered records only and never silently loses pending r
 });
 
 test.each(["stop", "close"] as const)("%s settles an outstanding wait", async (action) => {
-	const { owner, start } = await controlled();
+	const { owner, release, start } = await controlled();
 	const job = await start("pending");
 	const waiting = owner.wait(job);
 	if (action === "stop") owner.stop(job);
 	else await owner.close();
 	await waiting;
 	expect(job.state).toBe("stopped");
-	expect(job.announced).toBe(true);
+	expect(job.announced).toBe(false);
 });
 
 test("unconfirmed termination is a failure rather than a confirmed stop", async () => {
-	const { owner, start } = await controlled("Command termination could not be confirmed");
+	const { owner, release, start } = await controlled("Command termination could not be confirmed");
 	const job = await start("pending");
 	owner.stop(job);
 	await job.done;
@@ -140,105 +144,117 @@ test("unconfirmed termination is a failure rather than a confirmed stop", async 
 test.each([false, true])(
 	"aborting a wait does not cancel or collect the job (already aborted=%s)",
 	async (alreadyAborted) => {
-		const { owner, start, finish } = await controlled();
+		const { owner, release, start, finish } = await controlled();
 		const job = await start("pending");
-		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
 		const controller = new AbortController();
 		if (alreadyAborted) controller.abort();
 		const waiting = owner.wait(job, controller.signal);
 		controller.abort();
 		await expect(waiting).rejects.toThrow("Stopped waiting");
 		expect(vi.getTimerCount()).toBe(0);
-		expect(owner.promote()).toBeUndefined();
+		expect(release()).toBe(0);
 		expect(job.controller.signal.aborted).toBe(false);
 		expect(job.announced).toBe(false);
 		finish("pending");
 		await job.done;
 		expect(job.announced).toBe(false);
 		await owner.wait(job);
+		owner.collect(job);
 		expect(job.announced).toBe(true);
 	},
 );
 
-test.each([false, true])("the 60-second wait limit preserves work and notification policy (muted=%s)", async (muted) => {
-	const { owner, start, finish } = await controlled();
-	const job = await start("pending");
-	if (muted) owner.mute();
-	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-	let settled = false;
-	const waiting = owner.wait(job).then((outcome) => { settled = true; return outcome; });
-	await vi.advanceTimersByTimeAsync(59_999);
-	expect(settled).toBe(false);
-	await vi.advanceTimersByTimeAsync(1);
-	expect(await waiting).toBe("timeout");
-	expect(job.controller.signal.aborted).toBe(false);
-	expect(job.announced).toBe(false);
-	expect(job.wake).toBe(!muted);
-	expect(owner.promote()).toBeUndefined();
-	expect(vi.getTimerCount()).toBe(0);
-	finish("pending");
-	await job.done;
-	expect(await owner.wait(job)).toBe("completed");
-});
+test.each([false, true])(
+	"the 30-second wait limit preserves work and notification policy (muted=%s)",
+	async (muted) => {
+		const { owner, release, start, finish } = await controlled();
+		const job = await start("pending");
+		if (muted) owner.mute();
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+		let settled = false;
+		const waiting = owner.wait(job).then((outcome) => {
+			settled = true;
+			return outcome;
+		});
+		await vi.advanceTimersByTimeAsync(29_999);
+		expect(settled).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(await waiting).toBe("timeout");
+		expect(job.controller.signal.aborted).toBe(false);
+		expect(job.announced).toBe(false);
+		expect(job.wake).toBe(!muted);
+		expect(release()).toBe(0);
+		expect(vi.getTimerCount()).toBe(0);
+		finish("pending");
+		await job.done;
+		expect(await owner.wait(job)).toBe("completed");
+	},
+);
 
 test("completion before the deadline collects once and clears the timer and release handle", async () => {
-	const { owner, start, finish } = await controlled();
+	const { owner, release, start, finish } = await controlled();
 	const job = await start("pending");
-	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
 	const waiting = owner.wait(job);
-	await vi.advanceTimersByTimeAsync(59_999);
+	await vi.advanceTimersByTimeAsync(29_999);
 	finish("pending");
 	await job.done;
-	expect(owner.promote()).toBeUndefined();
+	expect(release()).toBe(0);
 	expect(await waiting).toBe("completed");
+	owner.collect(job);
 	expect(job.announced).toBe(true);
 	expect(vi.getTimerCount()).toBe(0);
 });
 
-test("stop settlement has no release action or wait deadline", async () => {
-	const { owner, start } = await controlled();
+test("stop settlement waits are bounded and releasable", async () => {
+	const { owner, release, start } = await controlled();
 	const job = await start("pending");
-	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
 	let settled = false;
-	const waiting = owner.wait(job, undefined, "stop").then(() => { settled = true; });
-	await vi.advanceTimersByTimeAsync(120_000);
-	expect(settled).toBe(false);
-	expect(owner.promote()).toBeUndefined();
+	const waiting = owner.wait(job).then(() => {
+		settled = true;
+	});
+	await vi.advanceTimersByTimeAsync(30_000);
+	expect(settled).toBe(true);
+	expect(release()).toBe(0);
 	expect(vi.getTimerCount()).toBe(0);
 	owner.stop(job);
 	await waiting;
+	await job.done;
 	expect(job.state).toBe("stopped");
 });
 
 test("released and expired waits do not collect a later completion", async () => {
-	const { owner, start, finish } = await controlled();
+	const { owner, release, start, finish } = await controlled();
 	const job = await start("pending");
-	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
 	for (let n = 0; n < 3; n++) {
 		const waiting = owner.wait(job);
-		await vi.advanceTimersByTimeAsync(60_000);
+		await vi.advanceTimersByTimeAsync(30_000);
 		expect(await waiting).toBe("timeout");
 	}
 	const released = owner.wait(job);
-	expect(owner.promote()).toBe(job);
-	expect(await released).toBe("released");
+	expect(release()).toBe(0);
+	expect(await released).toBe("timeout");
 	finish("pending");
 	await job.done;
 	expect(job.announced).toBe(false);
 	expect(job.wake).toBe(true);
 	expect(vi.getTimerCount()).toBe(0);
-	expect(owner.promote()).toBeUndefined();
+	expect(release()).toBe(0);
 });
 
-test("ambiguous foreground work is not released", async () => {
-	const { owner, start, finish } = await controlled();
+test("parallel foreground work is released together", async () => {
+	const { owner, release, start, finish } = await controlled();
 	const first = await start("first");
 	const second = await start("second", false);
 	const waiting = owner.wait(first);
-	expect(() => owner.promote()).toThrow("More than one");
-	expect(second.background).toBe(false);
+	expect(release()).toBe(2);
+	await Promise.resolve();
+	expect(second.background).toBe(true);
 	finish("first");
-	expect(await waiting).toBe("completed");
+	expect(await waiting).toBe("released");
 	owner.stop(second);
 	await second.done;
 });
@@ -265,9 +281,7 @@ test.each(["print", "json", "rpc"] as const)(
 		await h.session.bindExtensions({ mode });
 		expect(h.session.getActiveToolNames()).not.toContain("background_status");
 		expect(h.session.getActiveToolNames()).not.toContain("background_wait");
-		expect(h.session.getToolDefinition("bash").parameters.properties).not.toHaveProperty(
-			"background",
-		);
+		expect(h.session.getToolDefinition("bash").parameters.properties).not.toHaveProperty("background");
 		h.setResponses([call({ command: "synthetic", background: true }), answer("Rejected.")]);
 		await h.session.prompt("Try unsupported background work.");
 		expect(getToolResult(h, "bash").isError).toBe(true);
@@ -413,9 +427,7 @@ test.each([false, true])(
 		} else {
 			await vi.waitFor(() => expect(h.getPendingResponseCount()).toBe(0));
 			expect(
-				h.session.messages.filter(
-					(m) => m.role === "custom" && m.customType === "background-result",
-				),
+				h.session.messages.filter((m) => m.role === "custom" && m.customType === "background-result"),
 			).toHaveLength(1);
 		}
 	},
@@ -424,9 +436,7 @@ test.each([false, true])(
 test("real reload settles old invocations and installs a fresh job owner", async () => {
 	initTheme("dark", false);
 	const { createTestExtensionsResult, createTestResourceLoader } = await import(
-		pathToFileURL(
-			join(process.env.PI_BACKGROUND_CHECKOUT!, "packages/coding-agent/test/utilities.ts"),
-		).href
+		pathToFileURL(join(process.env.PI_BACKGROUND_CHECKOUT!, "packages/coding-agent/test/utilities.ts")).href
 	);
 	let cancelled = 0;
 	const pending = new Map<string, () => void>();
@@ -471,7 +481,10 @@ test("real reload settles old invocations and installs a fresh job owner", async
 	const waiting = h.session
 		.getToolDefinition("background_wait")
 		.execute(
-			"before-reload", { id: "1" }, undefined, undefined,
+			"before-reload",
+			{ id: "1" },
+			undefined,
+			undefined,
 			h.session.extensionRunner.createToolContext("before-reload", undefined),
 		);
 	await h.session.reload();
@@ -482,13 +495,7 @@ test("real reload settles old invocations and installs a fresh job owner", async
 	const context = h.session.extensionRunner.createToolContext("after-reload", undefined);
 	const result = await h.session
 		.getToolDefinition("bash")
-		.execute(
-			"after-reload",
-			{ command: "new-job", background: true },
-			undefined,
-			undefined,
-			context,
-		);
+		.execute("after-reload", { command: "new-job", background: true }, undefined, undefined, context);
 	expect(result.structuredContent.status).toBe("running");
 	const status = await h.session
 		.getToolDefinition("background_status")

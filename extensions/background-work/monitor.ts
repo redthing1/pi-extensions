@@ -12,6 +12,7 @@ export class MonitorEvents {
 	private lines: string[] = [];
 	private bytes = 0;
 	private nextDeliveryAt = 0;
+	private collected = 0;
 	failure?: string;
 
 	get pending(): readonly string[] {
@@ -51,10 +52,15 @@ export class MonitorEvents {
 	finish(): void {
 		if (this.fragment && !this.failure) this.append("\n");
 	}
-	collect(): void {
-		if (this.lines.length) this.nextDeliveryAt = Date.now() + DELIVERY_INTERVAL_MS;
-		this.lines = [];
-		this.bytes = 0;
+	get cursor(): number {
+		return this.collected + this.lines.length;
+	}
+	collect(through = this.cursor): void {
+		const count = Math.max(0, Math.min(this.lines.length, through - this.collected));
+		if (count) this.nextDeliveryAt = Date.now() + DELIVERY_INTERVAL_MS;
+		this.lines.splice(0, count);
+		this.collected += count;
+		this.bytes = this.lines.reduce((bytes, line) => bytes + Buffer.byteLength(line), 0);
 	}
 	discard(): void {
 		this.collect();

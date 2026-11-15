@@ -1,7 +1,9 @@
 import {
 	ShellExecutionError,
+	FOREGROUND_WAIT_MS,
 	type createBashToolDefinition,
 	type ExtensionToolContext,
+	type ForegroundControl,
 } from "@earendil-works/pi-coding-agent";
 import { MonitorEvents } from "./monitor.ts";
 
@@ -11,9 +13,8 @@ type Update = NonNullable<Parameters<ShellTool["execute"]>[3]>;
 
 const MAX_RUNNING = 8;
 const MAX_RETAINED = 64;
-export const WAIT_SECONDS = 60;
-const FOREGROUND_SECONDS = 30;
-type WaitOutcome = "completed" | "released" | "timeout";
+export const WAIT_SECONDS = FOREGROUND_WAIT_MS / 1000;
+type WaitOutcome = "completed" | "released" | "timeout" | "steering";
 
 export interface Job {
 	id: string;
@@ -24,6 +25,7 @@ export interface Job {
 	announced: boolean;
 	state: "starting" | "running" | "stopping" | "finished" | "failed" | "stopped";
 	controller: AbortController;
+	foreground: ForegroundControl;
 	monitor?: MonitorEvents;
 	exitCode?: number;
 	preview: string;
@@ -64,15 +66,14 @@ export class Jobs {
 	readonly entries = new Map<string, Job>();
 	private next = 1;
 	private closed = false;
-	private readonly waits = new Set<{
-		job: Job;
-		action: "wait" | "stop";
-		finish(outcome: WaitOutcome): void;
-	}>();
+	private readonly listeners = new Set<() => void>();
 	private readonly changed: () => void;
 
 	constructor(changed: () => void) {
-		this.changed = changed;
+		this.changed = () => {
+			for (const listener of [...this.listeners]) listener();
+			changed();
+		};
 	}
 
 	private admit(): void {
@@ -101,7 +102,6 @@ export class Jobs {
 	): Promise<Job> {
 		if (this.closed || signal?.aborted) throw new Error("Background launch cancelled");
 		this.admit();
-		let promotionTimer: ReturnType<typeof setTimeout> | undefined;
 		let started!: () => void;
 		const ready = new Promise<void>((resolve) => {
 			started = resolve;
@@ -117,6 +117,7 @@ export class Jobs {
 			announced: true,
 			state: "starting",
 			controller: new AbortController(),
+			foreground: context.foreground,
 			monitor: monitor ? new MonitorEvents() : undefined,
 			preview: "",
 			done: Promise.resolve(),
@@ -124,9 +125,14 @@ export class Jobs {
 				promoted = resolve;
 			}),
 			promote: (reason = "manual") => {
-				if (job.background || job.result || job.state !== "running" || job.controller.signal.aborted || signal?.aborted)
+				if (
+					job.background ||
+					job.result ||
+					job.state !== "running" ||
+					job.controller.signal.aborted ||
+					signal?.aborted
+				)
 					return false;
-				clearTimeout(promotionTimer);
 				job.background = true;
 				job.promotion = reason;
 				job.announced = false;
@@ -151,7 +157,6 @@ export class Jobs {
 						// The native tool's initial update follows its final launch guard.
 						if (job.state === "starting") {
 							job.state = "running";
-							if (!background) promotionTimer = setTimeout(() => job.promote("automatic"), FOREGROUND_SECONDS * 1000);
 							started();
 						}
 						job.preview = preview(textOf(partial));
@@ -179,11 +184,11 @@ export class Jobs {
 				job.diagnostic = preview(diagnostic);
 				if (error instanceof ShellExecutionError) job.fullOutputPath = error.fullOutputPath;
 				const aborted =
-					diagnostic === "aborted" || diagnostic === "Command aborted" ||
+					diagnostic === "aborted" ||
+					diagnostic === "Command aborted" ||
 					(typeof job.controller.signal.reason === "string" && diagnostic === job.controller.signal.reason);
 				outcome = job.controller.signal.aborted && aborted ? "stopped" : "failed";
 			} finally {
-				clearTimeout(promotionTimer);
 				if (job.wake) job.monitor?.finish();
 				if (job.monitor?.failure) outcome = "failed";
 				job.diagnostic = job.monitor?.failure ?? job.diagnostic;
@@ -212,7 +217,6 @@ export class Jobs {
 				}
 				detach();
 				started();
-				for (const pending of this.waits) if (pending.job === job) pending.finish("completed");
 				this.changed();
 			}
 		})();
@@ -227,6 +231,20 @@ export class Jobs {
 			throw job.error;
 		}
 		if (background) job.promote();
+		else {
+			void context.foreground
+				.wait({
+					ready: () => terminal(job) || job.background,
+					subscribe: (listener) => this.subscribe(listener),
+					signal,
+					passive: false,
+				})
+				.then((outcome) => {
+					if (outcome === "released") job.promote("manual");
+					else if (outcome === "timeout") job.promote("automatic");
+					else if (outcome === "aborted") job.controller.abort(signal?.reason);
+				});
+		}
 		return job;
 	}
 
@@ -236,26 +254,9 @@ export class Jobs {
 		return job;
 	}
 
-	promote(): Job | undefined {
-		const candidates = [
-			...[...this.entries.values()]
-				.filter((job) => !job.background && job.state === "running")
-				.map((job) => ({ job, release: () => job.promote() })),
-			...[...this.waits]
-				.filter(({ job, action }) => action === "wait" && !terminal(job))
-				.map((pending) => ({
-					job: pending.job,
-					release: () => {
-						pending.finish("released");
-						return true;
-					},
-				})),
-		];
-		if (candidates.length > 1)
-			throw new Error("More than one foreground command or wait is active; none was released.");
-		const candidate = candidates[0];
-		if (!candidate || candidate.release() === false) return undefined;
-		return candidate.job;
+	subscribe(listener: () => void): () => void {
+		this.listeners.add(listener);
+		return () => this.listeners.delete(listener);
 	}
 
 	mute(): number {
@@ -267,6 +268,18 @@ export class Jobs {
 		}
 		this.changed();
 		return count;
+	}
+
+	receipt(items: readonly Job[]): () => void {
+		const received = items.map((job) => ({ job, finished: terminal(job), through: job.monitor?.cursor }));
+		return () => {
+			for (const { job, finished, through } of received) {
+				if (this.entries.get(job.id) !== job) continue;
+				if (through !== undefined) job.monitor?.collect(through);
+				if (finished) job.announced = true;
+			}
+			this.changed();
+		};
 	}
 
 	collect(job: Job): void {
@@ -284,37 +297,20 @@ export class Jobs {
 		this.changed();
 	}
 
-	wait(job: Job, signal?: AbortSignal, action: "wait" | "stop" = "wait"): Promise<WaitOutcome> {
-		return new Promise<WaitOutcome>((resolve, reject) => {
-			let timer: ReturnType<typeof setTimeout> | undefined;
-			const pending = {
-				job,
-				action,
-				finish: (outcome: WaitOutcome) => finish(outcome),
-			};
-			const clean = () => {
-				clearTimeout(timer);
-				signal?.removeEventListener("abort", abort);
-				this.waits.delete(pending);
-			};
-			const finish = (result: WaitOutcome) => {
-				clean();
-				const outcome = terminal(job) ? "completed" : result;
-				if (outcome === "completed") this.collect(job);
-				resolve(outcome);
-			};
-			const abort = () => {
-				clean();
-				reject(new Error(
-					typeof signal?.reason === "string" ? signal.reason : `Stopped waiting for background job ${job.id}.`,
-				));
-			};
-			if (signal?.aborted) return abort();
-			if (terminal(job)) return finish("completed");
-			signal?.addEventListener("abort", abort, { once: true });
-			this.waits.add(pending);
-			if (action === "wait") timer = setTimeout(() => finish("timeout"), WAIT_SECONDS * 1000);
+	async wait(job: Job, signal?: AbortSignal): Promise<WaitOutcome> {
+		const outcome = await job.foreground.wait({
+			ready: () => terminal(job),
+			subscribe: (listener) => this.subscribe(listener),
+			signal,
 		});
+		if (outcome === "aborted")
+			throw new Error(
+				typeof signal?.reason === "string" ? signal.reason : `Stopped waiting for background job ${job.id}.`,
+			);
+		if (terminal(job)) {
+			return "completed";
+		}
+		return outcome === "ready" ? "completed" : outcome;
 	}
 
 	async close(): Promise<void> {

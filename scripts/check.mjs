@@ -55,7 +55,7 @@ try {
 				...Object.fromEntries(Object.entries(paths).map(([name, entries]) => [name, entries.map((entry) => resolve(checkout, entry))])),
 			},
 		},
-		files: [...sources(join(root, "extensions")), join(checkout, "packages/coding-agent/src/utils/highlight-js.d.ts")],
+		files: [...sources(join(root, "extensions")), join(root, "test/subagents/provider.ts"), join(checkout, "packages/coding-agent/src/utils/highlight-js.d.ts")],
 		include: [],
 	}), { mode: 0o600 });
 	run([join(checkout, "node_modules/typescript/bin/tsc"), "--project", config]);

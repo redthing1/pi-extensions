@@ -35,14 +35,11 @@ export function renderSubagentCall(
 
 export function renderLifecycleCall(
 	name: string,
-	args: { ids?: readonly string[]; timeoutSeconds?: number | null },
+	args: { ids?: readonly string[]; timeoutSeconds?: number },
 	theme: Theme,
 ): Component {
 	const label = name.replace("subagent_", "subagent ");
-	const duration =
-		name === "subagent_wait"
-			? theme.fg("dim", ` · ${args.timeoutSeconds === null ? "unbounded" : `${args.timeoutSeconds ?? 30}s`}`)
-			: "";
+	const duration = name === "subagent_wait" ? theme.fg("dim", ` · ${args.timeoutSeconds ?? 30}s`) : "";
 	const ids = args.ids ?? [];
 	const shown = ids.slice(0, 2).map(displayId);
 	const more = ids.length > shown.length ? ` +${ids.length - shown.length}` : "";
@@ -176,8 +173,17 @@ function renderRuns(details: SubagentToolDetails, text: string, expanded: boolea
 		details.targets.some((target) => target.kind === "batch" && target.background);
 	container.addChild(
 		new TruncatedText(
-			details.timedOut
-				? theme.fg("toolTitle", theme.bold("Wait ended · no results collected"))
+			details.waitOutcome && details.waitOutcome !== "ready"
+				? theme.fg(
+						"toolTitle",
+						theme.bold(
+							details.waitOutcome === "released"
+								? "Continuing without waiting"
+								: details.waitOutcome === "steering"
+									? "Receiving your message"
+									: "Wait ended",
+						),
+					)
 				: backgroundStart
 					? theme.fg("toolTitle", theme.bold("Started in background"))
 					: `${stateGlyph(state, theme)} ${children.length === 1 ? childIdentity(children[0], theme) + theme.fg("dim", ` · ${state}`) : theme.fg("toolTitle", theme.bold(aggregateLabel(children, state)))}${statsSuffix(details.targets, children, presentations, theme)}`,
@@ -256,8 +262,6 @@ function renderList(details: SubagentToolDetails, text: string, expanded: boolea
 	}
 	if (children.length > visible.length)
 		container.addChild(new Text(theme.fg("dim", `… ${children.length - visible.length} more children`), 0, 0));
-	if (details.omittedChildren)
-		container.addChild(new Text(theme.fg("dim", `${details.omittedChildren} collected · retained in history`), 0, 0));
 	if (details.moreChildren)
 		container.addChild(new Text(theme.fg("muted", "More children available through list continuation"), 0, 0));
 	if (!expanded && children.length) container.addChild(new Text(theme.fg("muted", "Ctrl+O details"), 0, 0));
@@ -271,7 +275,7 @@ function renderCancellation(details: SubagentToolDetails, text: string, expanded
 	const state = details.error ? "failed" : aggregateState(details.targets);
 	container.addChild(
 		new TruncatedText(
-			details.timedOut
+			details.waitOutcome && details.waitOutcome !== "ready"
 				? theme.fg("toolTitle", theme.bold("Cancellation pending"))
 				: `${stateGlyph(state, theme)} ${theme.fg("toolTitle", theme.bold(aggregateLabel(children, state)))}${statsSuffix(details.targets, children, presentations, theme)}`,
 		),
@@ -279,9 +283,6 @@ function renderCancellation(details: SubagentToolDetails, text: string, expanded
 	if (details.error) {
 		container.addChild(new Text(`  ${theme.fg("error", details.error)}`, 0, 0));
 		return container;
-	}
-	if (details.timedOut) {
-		container.addChild(new Text(theme.fg("muted", "Cleanup continues · /subagents for status"), 2, 0));
 	}
 	for (const child of children) {
 		if (expanded) renderExpandedChild(container, child, presentations.get(child.id), theme);
@@ -378,7 +379,11 @@ export function renderExpandedChild(
 		const later = (presentation.totalMessages ?? 0) - earlier - presentation.messages.length;
 		if (earlier || later)
 			container.addChild(
-				new Text(theme.fg("dim", `${earlier} earlier · ${later} later messages available through inspection`), 2, 0),
+				new Text(
+					theme.fg("dim", `${earlier} earlier · ${later} later messages available through inspection`),
+					2,
+					0,
+				),
 			);
 	}
 	if (presentation?.preview) {

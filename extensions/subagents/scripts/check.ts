@@ -11,6 +11,7 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { type ToolCall, validateToolArguments } from "@earendil-works/pi-ai";
 import {
 	initTheme,
+	ForegroundController,
 	type KeybindingsManager,
 	type ExtensionAPI,
 	type ExtensionContext,
@@ -64,6 +65,23 @@ import type {
 	SubagentUpdate,
 } from "../src/types.ts";
 
+const scriptForeground = new ForegroundController();
+function instrumentTool(tool: ToolDefinition): ToolDefinition {
+	return {
+		...tool,
+		async execute(id, params, signal, update, context) {
+			const receipts: Array<() => void> = [];
+			const result = await tool.execute(id, params, signal, update, {
+				...context,
+				foreground: scriptForeground,
+				onResultCommitted: (receipt: () => void) => receipts.push(receipt),
+			});
+			for (const receipt of receipts) receipt();
+			return result;
+		},
+	};
+}
+
 const fixture = process.env.PI_SUBAGENT_CHECK_CHILD;
 if (fixture) {
 	const emit = (event: unknown) => console.log(JSON.stringify(event));
@@ -88,7 +106,8 @@ if (fixture) {
 				command: "get_state",
 				id: command.id,
 				success: true,
-				data: fixture === "invalid-state" ? {} : { isStreaming: !idle, isCompacting: false, pendingMessageCount: 0 },
+				data:
+					fixture === "invalid-state" ? {} : { isStreaming: !idle, isCompacting: false, pendingMessageCount: 0 },
 			});
 			continue;
 		}
@@ -105,6 +124,26 @@ if (fixture) {
 		emit({ type: "response", command: "prompt", id: command.id, success: true });
 		emit({ type: "agent_start" });
 		idle = false;
+		if (fixture === "oversized-rpc") {
+			process.stdout.write("x".repeat(17 * 1024 * 1024));
+			continue;
+		}
+		if (fixture === "large-stderr") {
+			process.stderr.write("x".repeat(128 * 1024));
+			assistant("Diagnostic complete");
+		}
+		if (fixture === "many-actions") {
+			for (let n = 0; n < 300; n++) {
+				emit({
+					type: "tool_execution_start",
+					toolCallId: `action-${n}`,
+					toolName: "read",
+					args: { path: "fixture" },
+				});
+				emit({ type: "tool_execution_end", toolCallId: `action-${n}`, toolName: "read", isError: false });
+			}
+			assistant("Activity complete");
+		}
 		if (fixture === "signal-exit") process.kill(process.pid, "SIGTERM");
 		if (fixture === "empty-success") process.exit(0);
 		if (fixture === "cancel-wait") {
@@ -118,7 +157,9 @@ if (fixture) {
 				process.execPath,
 				[
 					"-e",
-					writer ? "setInterval(() => process.stdout.write('fixture output\\n'), 10)" : "setInterval(() => {}, 1000)",
+					writer
+						? "setInterval(() => process.stdout.write('fixture output\\n'), 10)"
+						: "setInterval(() => {}, 1000)",
 				],
 				{ stdio: ["ignore", "inherit", "inherit"] },
 			);
@@ -136,7 +177,11 @@ if (fixture) {
 			const message =
 				JSON.stringify({
 					type: "message_end",
-					message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Trailing response." }] },
+					message: {
+						role: "assistant",
+						stopReason: "stop",
+						content: [{ type: "text", text: "Trailing response." }],
+					},
 				}) + "\n";
 			spawn(
 				process.execPath,
@@ -246,7 +291,12 @@ if (fixture) {
 					toolName: "parent_message",
 					args: { message: "Must not be delivered." },
 				});
-				emit({ type: "tool_execution_end", toolCallId: "parent-failed", toolName: "parent_message", isError: true });
+				emit({
+					type: "tool_execution_end",
+					toolCallId: "parent-failed",
+					toolName: "parent_message",
+					isError: true,
+				});
 				assistant("Initial progress.");
 			} else {
 				assistant(command.message);
@@ -489,7 +539,7 @@ async function checkBoundedWaiting(): Promise<void> {
 		{
 			on() {},
 			registerMessageRenderer() {},
-			registerTool: (tool: ToolDefinition) => tools.set(tool.name, tool),
+			registerTool: (tool: ToolDefinition) => tools.set(tool.name, instrumentTool(tool)),
 			events: { on: () => () => {}, emit() {} },
 		} as unknown as ExtensionAPI,
 		scheduler,
@@ -510,8 +560,8 @@ async function checkBoundedWaiting(): Promise<void> {
 	const controller = new AbortController();
 	try {
 		await scheduler.admit({ batchId: prepared[0].spec.batchId, background: true, prepared });
-		await until(() => scheduler.runs()[1].state === "running");
-		for (const timeoutSeconds of [0, -1, 0.5, false, "", "invalid"]) {
+		await until(() => scheduler.targets([ids[1]])[0].state === "running");
+		for (const timeoutSeconds of [31, 8640000, 0, -1, 0.5, false, "", "invalid"]) {
 			assert.throws(() => invoke({ ids, timeoutSeconds }), /timeoutSeconds/);
 		}
 		let changes = 0;
@@ -529,13 +579,17 @@ async function checkBoundedWaiting(): Promise<void> {
 			clearInterval(updates);
 		}
 		assert.equal(getEventListeners(controller.signal, "abort").length, 0);
-		const expired = (await invoke({ ids, timeoutSeconds: 1 })) as AgentToolResult<SubagentToolDetails>;
+		const first = await invoke({ ids: [ids[0]] });
+		assert.equal((first.details as SubagentToolDetails).waitOutcome, "ready");
+		const expired = (await invoke({ ids: ids.slice(1), timeoutSeconds: 1 })) as AgentToolResult<SubagentToolDetails>;
 		assert.equal(expired.details?.timedOut, true);
 		assert.equal(expired.details?.error, undefined);
-		assert(expired.content.some((entry) => entry.type === "text" && entry.text.includes("no results collected")));
+		assert(
+			expired.content.some((entry) => entry.type === "text" && entry.text.includes("Waiting allowance reached")),
+		);
 		assert(!expired.content.some((entry) => entry.type === "text" && entry.text.includes("completed child-0")));
 		assert(scheduler.runs().every((child) => !child.collected));
-		assert.equal(scheduler.notices().filter((notice) => notice.completion).length, 1);
+		assert.equal(scheduler.notices().filter((notice) => notice.completion).length, 0);
 		for (const expanded of [false, true]) {
 			assert(renderText(renderSubagentResult(expired, expanded, plainTheme)).includes("Wait ended"));
 		}
@@ -543,7 +597,7 @@ async function checkBoundedWaiting(): Promise<void> {
 		controller.abort();
 		await assert.rejects(interrupted, /interrupted/);
 		assert.equal(getEventListeners(controller.signal, "abort").length, 0);
-		assert.equal(scheduler.runs()[1].state, "running");
+		assert.equal(scheduler.targets([ids[1]])[0].state, "running");
 		const ready = await invoke({ ids: [ids[0]] });
 		assert.equal((ready.details as SubagentToolDetails).timedOut, undefined);
 		assert.equal(scheduler.runs({ ids: [ids[0]] })[0].collected, true);
@@ -555,11 +609,13 @@ async function checkBoundedWaiting(): Promise<void> {
 		const stopped = await cancel;
 		assert((stopped.details as SubagentToolDetails).error?.includes("Stopped waiting for cancellation"));
 		assert.equal(scheduler.runs({ ids: [ids[1]] })[0].collected, false);
-		const unbounded = invoke({ ids: ids.slice(1), timeoutSeconds: null });
+		const bounded = invoke({ ids: ids.slice(1), timeoutSeconds: 30 });
 		release();
-		const result = await unbounded;
+		const result = await bounded;
 		assert.equal((result.details as SubagentToolDetails).error, undefined);
 		assert.equal((result.details as SubagentToolDetails).timedOut, undefined);
+		await scheduler.wait(ids.slice(1));
+		await invoke({ ids: ids.slice(1) });
 		assert.equal(scheduler.runs().length, 0);
 	} finally {
 		await scheduler.shutdown();
@@ -662,10 +718,14 @@ async function checkBackgroundDelivery(): Promise<void> {
 			on: (name: string, handler: (event: unknown, context: ExtensionContext) => unknown) => {
 				handlers.set(name, handler);
 			},
-			sendMessage: (message: { content: string }, options: { triggerTurn: boolean; deliverAs: string }) => {
+			sendMessage: (
+				message: { content: string },
+				options: { triggerTurn: boolean; deliverAs: string; onDelivered?: () => void },
+			) => {
 				assert.equal(options.triggerTurn, true);
 				assert.equal(options.deliverAs, "followUp");
 				messages.push(message.content);
+				options.onDelivered?.();
 			},
 		} as unknown as ExtensionAPI;
 		registerBackgroundRuns(pi, scheduler);
@@ -735,7 +795,7 @@ async function checkParentMessageTool(): Promise<void> {
 	const compatible = new Set<string>();
 	const pi = {
 		registerTool: (tool: ToolDefinition) => {
-			tools.set(tool.name, tool);
+			tools.set(tool.name, instrumentTool(tool));
 		},
 		events: {
 			on(name: string, handler: (value: unknown) => void) {
@@ -1122,6 +1182,9 @@ async function checkProviderFailureIsVisible(): Promise<void> {
 async function runChildFixture(
 	name:
 		| "signal-exit"
+		| "oversized-rpc"
+		| "large-stderr"
+		| "many-actions"
 		| "empty-success"
 		| "cancel-wait"
 		| "cancel-inherited-quiet"
@@ -1312,9 +1375,13 @@ async function checkMessageOwnershipAndIndividualDelivery(): Promise<void> {
 			on: (name: string, handler: (event: unknown, context: ExtensionContext) => unknown) => {
 				handlers.set(name, handler);
 			},
-			sendMessage: (message: { content: string; details: readonly SubagentUpdate[] }) => {
+			sendMessage: (
+				message: { content: string; details: readonly SubagentUpdate[] },
+				options: { onDelivered?: () => void },
+			) => {
 				announcements.push(message.content);
 				updateDetails.push(message.details);
+				options.onDelivered?.();
 				idle = false;
 			},
 		} as unknown as ExtensionAPI,
@@ -1401,7 +1468,7 @@ async function checkCollectionAndInspection(): Promise<void> {
 			on() {},
 			registerMessageRenderer() {},
 			registerTool: (tool: ToolDefinition) => {
-				tools.set(tool.name, tool);
+				tools.set(tool.name, instrumentTool(tool));
 			},
 			events: { on: () => () => {}, emit() {} },
 		} as unknown as ExtensionAPI,
@@ -1449,22 +1516,29 @@ async function checkCollectionAndInspection(): Promise<void> {
 	assert(page.nextOffset !== undefined);
 	const firstText = foreground.content.find((entry) => entry.type === "text")?.text;
 	assert.equal(firstText, page.text);
-	await invoke("subagent_wait", { ids: [id], offset: page.nextOffset });
+	let nextOffset = page.nextOffset;
+	while (nextOffset !== undefined) {
+		const current = resultPage(scheduler.targets([id]), nextOffset);
+		await invoke("subagent_wait", { ids: [id], offset: nextOffset });
+		nextOffset = current.nextOffset;
+	}
 	assert.equal(scheduler.runs().length, 0);
 	const overview = await invoke("subagent_list", {});
-	assert.equal((overview.details as SubagentToolDetails).omittedChildren, 1);
+	assert(!("omittedChildren" in overview.details));
 	const emptyView = renderText(
 		renderSubagentResult(overview as AgentToolResult<SubagentToolDetails>, false, plainTheme),
 	);
 	assert(emptyView.includes("No outstanding subagents"));
-	assert(emptyView.includes("1 collected · retained in history"));
+	assert(!emptyView.includes("collected"));
 	assert(!emptyView.includes("includeCollected="));
 	assert(
-		overview.content.some((entry) => entry.type === "text" && entry.text.includes("1 collected children omitted")),
+		!overview.content.some((entry) => entry.type === "text" && entry.text.includes("collected children omitted")),
 	);
 	const inspected = await invoke("subagent_list", { ids: [id] });
 	assert(
-		inspected.content.some((entry) => entry.type === "text" && entry.text.includes("Task preview: A synthetic task.")),
+		inspected.content.some(
+			(entry) => entry.type === "text" && entry.text.includes("Task preview: A synthetic task."),
+		),
 	);
 	const compact = compactTargets([
 		{
@@ -1480,6 +1554,7 @@ async function checkCollectionAndInspection(): Promise<void> {
 		task: "雪".repeat(30_000),
 		latestText: "雪".repeat(30_000),
 		messages: Array.from({ length: 7 }, (_, index) => ({
+			id: index,
 			direction: "child" as const,
 			text: `message-${index}: ${"雪".repeat(2600)}`,
 			createdAt: index,
@@ -1574,7 +1649,10 @@ async function checkActivityLifecycleAndUsage(): Promise<void> {
 		contextUpdates.find((update) => update.latestText === "Failed after compaction.")?.progress.contextTokens,
 		undefined,
 	);
-	assert.equal(contextUpdates.find((update) => update.latestText === "Zero usage.")?.progress.contextTokens, undefined);
+	assert.equal(
+		contextUpdates.find((update) => update.latestText === "Zero usage.")?.progress.contextTokens,
+		undefined,
+	);
 	assert.equal(contextUpdates.at(-1)?.progress.contextTokens, 6);
 }
 
@@ -1649,7 +1727,9 @@ function checkRecoverablePresentation(): void {
 }
 
 function checkToolPresentationBounding(): void {
-	const calls = Array.from({ length: 600 }, (_, index) => fixtureToolCall(`call-${index}`, "read", `file-${index}.ts`));
+	const calls = Array.from({ length: 600 }, (_, index) =>
+		fixtureToolCall(`call-${index}`, "read", `file-${index}.ts`),
+	);
 	const persistent = renderedChild(0, "large-log", "complete");
 	const withCalls: ChildView = {
 		...persistent,
@@ -1834,7 +1914,11 @@ function checkContextualRendering(): void {
 	assert(active.includes("review-safety"));
 	assert(active.includes("↑2.5k ↓700 R5.0k"));
 	const backgroundStart = renderText(
-		renderSubagentResult(renderedResult("start", [{ ...activeBatch, background: true }], "Started"), false, plainTheme),
+		renderSubagentResult(
+			renderedResult("start", [{ ...activeBatch, background: true }], "Started"),
+			false,
+			plainTheme,
+		),
 	);
 	assert(backgroundStart.startsWith("Started in background"));
 	assert(backgroundStart.includes(activeBatch.children[0].label));
@@ -1929,10 +2013,10 @@ function checkContextualRendering(): void {
 	};
 	const pending = renderedResult("cancel", [pendingChild], formatList([pendingChild]));
 	pending.details.timedOut = true;
+	pending.details.waitOutcome = "timeout";
 	for (const expanded of [false, true]) {
 		const rendered = renderText(renderSubagentResult(pending, expanded, plainTheme));
 		assert(rendered.includes("Cancellation pending"));
-		assert(rendered.includes("Cleanup continues · /subagents for status"));
 		assert(rendered.includes("cleaning up"));
 	}
 }
@@ -2025,7 +2109,9 @@ function checkCommunicationRendering(): void {
 	assert(modelInspection.includes("Tokens (cumulative): 2500 input, 700 output, 5000 cache read, 0 cache write"));
 	assert(!modelInspection.includes("cost"));
 	assert(modelInspection.includes("Context (last response): 8200 / 128000 tokens."));
-	assert(formatList([{ ...child, progress: undefined }]).includes("Context (last response): unknown / 128000 tokens."));
+	assert(
+		formatList([{ ...child, progress: undefined }]).includes("Context (last response): unknown / 128000 tokens."),
+	);
 	assert(focused.includes("Direction changed."));
 	assert(focused.includes("Latest ordinary assistant text."));
 	assert(focused.includes(id));
@@ -2233,6 +2319,15 @@ try {
 	await checkLaunchAndCleanupFailuresAreBothVisible();
 	await checkProviderFailureIsVisible();
 	await checkSignalAndProtocolFailuresAreVisible();
+	const activity = await runChildFixture("many-actions");
+	assert.equal(activity.totalToolCalls, 300);
+	assert.equal(activity.toolCalls.length, 64);
+	const diagnostics = await runChildFixture("large-stderr");
+	assert(Buffer.byteLength(diagnostics.stderr) <= 65_536);
+	assert(diagnostics.stderr.includes("Earlier diagnostics omitted"));
+	const oversized = await runChildFixture("oversized-rpc");
+	assert.equal(oversized.outcome, "failed");
+	assert(oversized.error?.includes("exceeded 16 MiB"));
 	await checkRealChildCancellation();
 	await checkLiveChildInput();
 	await checkMessageOwnershipAndIndividualDelivery();

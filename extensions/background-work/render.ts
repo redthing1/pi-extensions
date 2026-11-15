@@ -20,14 +20,17 @@ const stateLabels: Record<Job["state"], string> = {
 	failed: "failed",
 	stopped: "stopped",
 };
-type JobView = Pick<Job, "id" | "label" | "state" | "exitCode" | "preview" | "diagnostic" | "fullOutputPath" | "wake"> & {
+type JobView = Pick<
+	Job,
+	"id" | "label" | "state" | "exitCode" | "preview" | "diagnostic" | "fullOutputPath" | "wake"
+> & {
 	monitor?: boolean;
 	event?: boolean;
 };
 export interface BackgroundDetails {
 	backgroundWork: {
 		jobs: JobView[];
-		receipt?: "started" | "released" | "timeout";
+		receipt?: "started" | "released" | "timeout" | "steering";
 		overview?: boolean;
 		omitted?: number;
 	};
@@ -128,9 +131,7 @@ export function renderJobs(
 		if (!job.wake && job.state !== "stopped")
 			container.addChild(new Text(theme.fg("dim", "automatic continuation off"), 2, 0));
 		if (!receipt && (!overview || expanded) && (job.preview.trim() || job.fullOutputPath))
-			container.addChild(
-				outputPreview(job.preview, expanded, theme, false, job.fullOutputPath, selected ? 4 : 2),
-			);
+			container.addChild(outputPreview(job.preview, expanded, theme, false, job.fullOutputPath, selected ? 4 : 2));
 		if (!receipt && (!overview || expanded) && job.diagnostic)
 			container.addChild(
 				new Text(
@@ -176,7 +177,9 @@ function outputPreview(
 				return [
 					...lines,
 					...(fullOutputPath
-						? new Text(theme.fg("dim", `full output: ${safeTerminalText(fullOutputPath)}`), padding, 0).render(width)
+						? new Text(theme.fg("dim", `full output: ${safeTerminalText(fullOutputPath)}`), padding, 0).render(
+								width,
+							)
 						: []),
 				];
 			const earlier = Math.max(0, lines.length - 4);
@@ -191,7 +194,8 @@ function outputPreview(
 				...lines.slice(-4),
 				...(fullOutputPath
 					? new Text(
-							theme.fg("dim", "full output saved") + (earlier ? "" : ` · ${keyHint("app.tools.expand", "details")}`),
+							theme.fg("dim", "full output saved") +
+								(earlier ? "" : ` · ${keyHint("app.tools.expand", "details")}`),
 							padding,
 							0,
 						).render(width)

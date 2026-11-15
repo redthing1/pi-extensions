@@ -1,8 +1,17 @@
+import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { Buffer } from "node:buffer";
 import { completeOutput } from "./artifacts.ts";
-import type { BatchView, ChildPresentation, ChildToolCall, ChildView, RunTargetView } from "./types.ts";
+import type {
+	BatchView,
+	ChildMessage,
+	ChildPresentation,
+	ChildToolCall,
+	ChildView,
+	RunTargetView,
+	SubagentToolDetails,
+} from "./types.ts";
 
-const MAX_INLINE_BYTES = 50_000;
+const MAX_INLINE_BYTES = 32_000;
 const MAX_INLINE_LINES = 2_000;
 const MAX_PRESENTATION_BYTES = 12_000;
 const MAX_PRESENTATION_BYTES_PER_CHILD = 2_000;
@@ -80,16 +89,19 @@ export function formatList(targets: readonly RunTargetView[], inspect = false, m
 				if (child.latestText?.trim())
 					lines.push(`Latest assistant text preview:\n${textPreview(child.latestText, 4000)}`);
 				const messages = child.messages ?? [];
-				const start = messageOffset ?? Math.max(0, messages.length - 3);
-				if (start > messages.length) throw new Error("Message offset exceeds the retained message count.");
+				const start = messageStart(messages, messageOffset);
 				for (const message of messages.slice(start, start + 3))
 					lines.push(
 						`${message.direction === "parent" ? "To child" : "From child"}${message.error ? ` (not accepted: ${textPreview(message.error, 240)})` : message.delivered ? (message.direction === "parent" ? " (accepted for processing)" : " (announced)") : message.direction === "parent" ? " (queued)" : " (notification pending)"}:\n${message.text}`,
 					);
 				if (messageOffset === undefined && start > 0)
-					lines.push(`[Earlier messages: subagent_list ${JSON.stringify({ ids: [child.id], messageOffset: 0 })}]`);
+					lines.push(
+						`[Earlier messages: subagent_list ${JSON.stringify({ ids: [child.id], messageOffset: messages[0].id })}]`,
+					);
 				if (start + 3 < messages.length)
-					lines.push(`[More messages: subagent_list ${JSON.stringify({ ids: [child.id], messageOffset: start + 3 })}]`);
+					lines.push(
+						`[More messages: subagent_list ${JSON.stringify({ ids: [child.id], messageOffset: messages[start + 3].id })}]`,
+					);
 			}
 			return lines.join("\n");
 		})
@@ -170,7 +182,7 @@ export function inspectionPresentations(children: readonly ChildView[], messageO
 		const child = children[index];
 		const calls = child.toolCalls ?? [];
 		const messages = child.messages ?? [];
-		const start = messageOffset ?? Math.max(0, messages.length - 3);
+		const start = messageStart(messages, messageOffset);
 		return {
 			...presentation,
 			toolCalls: calls.slice(-8),
@@ -291,4 +303,36 @@ function targetSettled(batch: BatchView): boolean {
 
 function childSettled(child: ChildView): boolean {
 	return child.state === "completed" || child.state === "failed" || child.state === "cancelled";
+}
+
+function messageStart(messages: readonly ChildMessage[], cursor?: number): number {
+	if (cursor === undefined) return Math.max(0, messages.length - 3);
+	const start = messages.findIndex((message) => message.id === cursor);
+	if (start >= 0) return start;
+	if (messages.length === 0 && cursor === 0) return 0;
+	throw new Error("Message continuation expired; inspect the child again for retained messages.");
+}
+
+export function toolResult(
+	operation: SubagentToolDetails["operation"],
+	targets: readonly RunTargetView[],
+	output: string,
+	offset?: number,
+): AgentToolResult<SubagentToolDetails> {
+	const presentations = childPresentations(targets, operation !== "list");
+	return {
+		content: [{ type: "text", text: output }],
+		details: { operation, targets: compactTargets(targets), presentations, offset },
+	};
+}
+
+export function errorResult(
+	operation: SubagentToolDetails["operation"],
+	error: unknown,
+	targets: readonly RunTargetView[],
+): AgentToolResult<SubagentToolDetails> {
+	const message = error instanceof Error ? error.message : String(error);
+	const result = toolResult(operation, targets, message);
+	result.details.error = message;
+	return result;
 }

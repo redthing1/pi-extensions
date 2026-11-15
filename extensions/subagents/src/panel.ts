@@ -25,14 +25,19 @@ export class SubagentPanel implements Component {
 	private childId?: string;
 	private history = false;
 	private confirming = false;
-	private cancelling = false;
 	private error?: string;
 	private scroll = 0;
 	private maxScroll = 0;
 	private disposed = false;
 	private active = false;
 
-	constructor(scheduler: SubagentScheduler, tui: TUI, theme: Theme, keybindings: KeybindingsManager, done: () => void) {
+	constructor(
+		scheduler: SubagentScheduler,
+		tui: TUI,
+		theme: Theme,
+		keybindings: KeybindingsManager,
+		done: () => void,
+	) {
 		this.scheduler = scheduler;
 		this.tui = tui;
 		this.theme = theme;
@@ -65,7 +70,10 @@ export class SubagentPanel implements Component {
 			this.error = undefined;
 		}
 		if (!all.length) this.history = false;
-		this.active = child?.state === "running" || child?.state === "queued";
+		this.active =
+			(child?.state === "running" || child?.state === "queued") &&
+			child.activity !== "cancelling" &&
+			child.activity !== "cleaning up";
 		if (!this.active) this.confirming = false;
 		const selected = this.list?.getSelectedItem()?.value;
 		if (this.confirming) {
@@ -86,7 +94,8 @@ export class SubagentPanel implements Component {
 				const tool = run.toolCalls?.at(-1);
 				const activity =
 					run.state === "running"
-						? run.activity || (tool?.status === "running" ? `${tool.name} ${tool.preview}` : "waiting for model output")
+						? run.activity ||
+							(tool?.status === "running" ? `${tool.name} ${tool.preview}` : "waiting for model output")
 						: undefined;
 				return {
 					value: run.id,
@@ -159,36 +168,32 @@ export class SubagentPanel implements Component {
 	}
 
 	private async cancel(id: string): Promise<void> {
-		this.cancelling = true;
-		this.tui.requestRender();
 		try {
 			await this.scheduler.cancel([id]);
 		} catch (error) {
 			this.error = error instanceof Error ? error.message : String(error);
-		} finally {
-			this.cancelling = false;
-			if (!this.disposed) {
-				this.refresh();
-				this.tui.requestRender();
-			}
+		}
+		if (!this.disposed) {
+			this.refresh();
+			this.tui.requestRender();
 		}
 	}
 
 	render(width: number): string[] {
 		const border = new DynamicBorder((text) => this.theme.fg("border", text));
 		const content = this.confirming
-			? new Text(`Cancel ${this.scheduler.label(this.childId!)}?`, 0, 0).render(width).concat(this.list.render(width))
+			? new Text(`Cancel ${this.scheduler.label(this.childId!)}?`, 0, 0)
+					.render(width)
+					.concat(this.list.render(width))
 			: this.body.render(width);
 		const height = Math.max(3, Math.min(18, this.tui.terminal.rows - 10));
 		this.maxScroll = Math.max(0, content.length - height);
 		this.scroll = Math.min(this.scroll, this.maxScroll);
-		const hints = this.cancelling
-			? "Cancelling… awaiting cleanup"
-			: this.confirming
-				? `${keyHint("tui.select.confirm", "choose")} · ${keyHint("tui.select.cancel", "back")}`
-				: this.childId
-					? `${this.theme.fg("dim", `${keyText("tui.select.up")}/${keyText("tui.select.down")} scroll`)} · ${keyHint("tui.select.cancel", "back")}${this.active ? ` · ${keyHint("tui.select.confirm", "cancel child")}` : ""}`
-					: `${this.items.length ? `${keyHint("tui.select.confirm", "inspect")} · ` : ""}${keyHint("tui.select.cancel", "close")}`;
+		const hints = this.confirming
+			? `${keyHint("tui.select.confirm", "choose")} · ${keyHint("tui.select.cancel", "back")}`
+			: this.childId
+				? `${this.theme.fg("dim", `${keyText("tui.select.up")}/${keyText("tui.select.down")} scroll`)} · ${keyHint("tui.select.cancel", "back")}${this.active ? ` · ${keyHint("tui.select.confirm", "cancel child")}` : ""}`
+				: `${this.items.length ? `${keyHint("tui.select.confirm", "inspect")} · ` : ""}${keyHint("tui.select.cancel", "close")}`;
 		const count = this.scheduler.runs().length;
 		return [
 			...border.render(width),
@@ -220,7 +225,6 @@ export class SubagentPanel implements Component {
 	}
 
 	handleInput(data: string): void {
-		if (this.cancelling) return;
 		if (this.confirming || !this.childId) {
 			const pageUp = this.keybindings.matches(data, "tui.select.pageUp");
 			const pageDown = this.keybindings.matches(data, "tui.select.pageDown");
@@ -236,7 +240,8 @@ export class SubagentPanel implements Component {
 			this.confirming = true;
 			this.refresh();
 		} else if (this.keybindings.matches(data, "tui.select.up")) this.scroll = Math.max(0, this.scroll - 1);
-		else if (this.keybindings.matches(data, "tui.select.down")) this.scroll = Math.min(this.maxScroll, this.scroll + 1);
+		else if (this.keybindings.matches(data, "tui.select.down"))
+			this.scroll = Math.min(this.maxScroll, this.scroll + 1);
 		else if (this.keybindings.matches(data, "tui.select.pageUp")) this.scroll = Math.max(0, this.scroll - 10);
 		else if (this.keybindings.matches(data, "tui.select.pageDown"))
 			this.scroll = Math.min(this.maxScroll, this.scroll + 10);

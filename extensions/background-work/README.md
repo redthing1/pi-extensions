@@ -8,18 +8,19 @@ Run commands in the background and receive updates in Pi's TUI.
 | --- | --- |
 | `bash({command, background: true})` | Start a job and return immediately. |
 | `background_status({id?})` | Inspect jobs and output. |
-| `background_wait({id})` | Wait up to 60 seconds and collect a finished result. |
+| `background_wait({id})` | Wait briefly and collect a finished result. |
 | `background_stop({id})` | Cancel a job and return its result. |
 | `monitor({command, timeout?})` | Report output events while a command runs. |
 
 Foreground Bash commands automatically continue in the background after 30 seconds.
-Ctrl+B or `/background` promotes one immediately without restarting it.
-During a wait, the same action releases the wait while the command continues.
+Ctrl+B or `/background` backgrounds active commands and releases command and
+subagent waits without restarting work. Explicit waits share a 30-second budget
+per agent run.
 Remap `extension.background.promote` in `keybindings.json`; `[]` disables it.
 
 Escape in the main editor or `/background mute` silences existing jobs without
-stopping them. Status and wait still return their results. Automatic updates wait
-while Pi is busy or a form is open.
+stopping them. Status and wait still return their results. Automatic updates arrive
+between steps or when idle, and wait while a form is open.
 
 ## Limits
 

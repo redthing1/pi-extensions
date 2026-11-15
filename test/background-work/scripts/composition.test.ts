@@ -5,11 +5,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, expect, test, vi } from "vitest";
 import { Type } from "typebox";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import {
-	createBashToolDefinition,
-	initTheme,
-	type ExtensionAPI,
-} from "@earendil-works/pi-coding-agent";
+import { createBashToolDefinition, initTheme, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerBackgroundWork } from "../../../extensions/background-work/index.ts";
 import permissionGate from "../../../extensions/permission-gate.ts";
 import safety from "../../../extensions/safety/index.ts";
@@ -21,12 +17,7 @@ import {
 } from "../../../extensions/shared/active-workspace.ts";
 
 const { createHarness, getMessageText, getToolResult } = await import(
-	pathToFileURL(
-		join(
-			process.env.PI_BACKGROUND_CHECKOUT!,
-			"packages/coding-agent/test/suite/harness.ts",
-		),
-	).href
+	pathToFileURL(join(process.env.PI_BACKGROUND_CHECKOUT!, "packages/coding-agent/test/suite/harness.ts")).href
 );
 const harnesses: Awaited<ReturnType<typeof createHarness>>[] = [];
 const call = (name: string, args: Record<string, unknown>) =>
@@ -42,12 +33,7 @@ afterEach(async () => {
 	}
 });
 
-for (const policy of [
-	"permission",
-	"safety",
-	"execution",
-	"remote-containment",
-] as const) {
+for (const policy of ["permission", "safety", "execution", "remote-containment"] as const) {
 	test(`${policy} policy sees ordinary and background Bash before any dispatch`, async () => {
 		initTheme("dark", false);
 		let dispatches = 0;
@@ -89,16 +75,12 @@ for (const policy of [
 			],
 		});
 		harnesses.push(h);
-		if (policy === "permission")
-			h.session.extensionRunner.setFlagValue("permission-gate", true);
+		if (policy === "permission") h.session.extensionRunner.setFlagValue("permission-gate", true);
 		if (policy === "safety" || policy === "remote-containment")
 			for (const [name, value] of [
 				["safety", true],
 				["safety-profile", "explore"],
-				[
-					"safety-containment",
-					policy === "remote-containment" ? "read-only" : "off",
-				],
+				["safety-containment", policy === "remote-containment" ? "read-only" : "off"],
 			] as const)
 				h.session.extensionRunner.setFlagValue(name, value);
 		await h.session.bindExtensions({ mode: "tui" });
@@ -111,34 +93,22 @@ for (const policy of [
 						? "printf harmless"
 						: "rm -rf /";
 		for (const background of [false, true]) {
-			h.setResponses([
-				call("bash", { command, background }),
-				answer("Rejected."),
-			]);
-			await h.session.prompt(
-				"Test a synthetic rejection; the backend only records dispatch.",
-			);
+			h.setResponses([call("bash", { command, background }), answer("Rejected.")]);
+			await h.session.prompt("Test a synthetic rejection; the backend only records dispatch.");
 			expect(getToolResult(h, "bash").isError).toBe(true);
 			if (policy === "remote-containment")
-				expect(getMessageText(getToolResult(h, "bash"))).toContain(
-					"does not provide command containment",
-				);
+				expect(getMessageText(getToolResult(h, "bash"))).toContain("does not provide command containment");
 		}
 		h.setResponses([call("monitor", { command }), answer("Rejected monitor.")]);
 		await h.session.prompt("Test the same policy through a monitor.");
 		expect(getToolResult(h, "monitor").isError).toBe(true);
 		expect(dispatches).toBe(0);
 		if (policy === "safety") {
-			h.setResponses([
-				call("background_status", {}),
-				answer("Status checked."),
-			]);
+			h.setResponses([call("background_status", {}), answer("Status checked.")]);
 			await h.session.prompt("Inspect owned jobs.");
 			expect(getToolResult(h, "background_status").isError).toBeFalsy();
 		}
-		expect(h.session.messages.filter((m) => m.role === "custom")).toHaveLength(
-			0,
-		);
+		expect(h.session.messages.filter((m) => m.role === "custom")).toHaveLength(0);
 	});
 }
 
@@ -172,8 +142,7 @@ test("nested Bash keeps its completed-result contract under user promotion", asy
 					description: "Synthetic nested caller",
 					parameters: Type.Object({}),
 					async execute(_id, _args, _signal, _update, ctx) {
-						return (await ctx.executeTool("bash", { command: "synthetic" }))
-							.result;
+						return (await ctx.executeTool("bash", { command: "synthetic" })).result;
 					},
 				});
 			},
@@ -184,12 +153,10 @@ test("nested Bash keeps its completed-result contract under user promotion", asy
 	h.setResponses([call("script", {}), answer("Done.")]);
 	const run = h.session.prompt("Run nested shell.");
 	await vi.waitFor(() => expect(started).toBe(true));
-	expect(owner.promote()).toBeUndefined();
+	expect(owner.promote()).toBe(0);
 	finish();
 	await run;
-	const result = h
-		.eventsOfType("tool_execution_end")
-		.find((e) => e.toolName === "script")!.result;
+	const result = h.eventsOfType("tool_execution_end").find((e) => e.toolName === "script")!.result;
 	expect(result.structuredContent.exit_code).toBe(0);
 	expect(result.structuredContent.status).toBeUndefined();
 	expect(h.session.messages.filter((m) => m.role === "custom")).toHaveLength(0);
@@ -241,28 +208,17 @@ containerTest.each([false, true])(
 			answer("Completed."),
 		]);
 		await h!.session.prompt("Run synthetic container work.");
-		await vi.waitFor(
-			() =>
-				expect(
-					h!.session.messages.some((m) => getMessageText(m) === "Completed."),
-				).toBe(true),
-			{ timeout: 5000 },
-		);
+		await vi.waitFor(() => expect(h!.session.messages.some((m) => getMessageText(m) === "Completed.")).toBe(true), {
+			timeout: 5000,
+		});
 		const notices = () =>
-			h!.session.messages.filter(
-				(m) => m.role === "custom" && m.customType === "background-result",
-			);
+			h!.session.messages.filter((m) => m.role === "custom" && m.customType === "background-result");
 		expect(notices()).toHaveLength(1);
 		expect(getMessageText(notices()[0])).toContain("10001");
 		const runner = h!.session.extensionRunner;
 		const command = runner.getCommand("teleport")!;
-		const saved = await runner
-			.createContext()
-			.writeOutputFile("fixture", ".txt", "synthetic-client-only-result");
-		h!.setResponses([
-			call("bash", { command: "sleep 120", background: true }),
-			answer("Started long work."),
-		]);
+		const saved = await runner.createContext().writeOutputFile("fixture", ".txt", "synthetic-client-only-result");
+		h!.setResponses([call("bash", { command: "sleep 120", background: true }), answer("Started long work.")]);
 		await h!.session.prompt("Start another synthetic job.");
 		await command.handler("disconnect", runner.createCommandContext());
 		expect(h!.session.getActiveToolNames()).not.toContain("bash");
@@ -277,39 +233,24 @@ containerTest.each([false, true])(
 			),
 		).rejects.toThrow(/unavailable/i);
 		expect(existsSync(hostPath)).toBe(false);
-		h!.setResponses([
-			call("read_output", { reference: saved }),
-			answer("Client output remains readable."),
-		]);
+		h!.setResponses([call("read_output", { reference: saved }), answer("Client output remains readable.")]);
 		await h!.session.prompt("Read the saved client result while disconnected.");
 		expect(getToolResult(h!, "read_output").isError).toBe(true); // Safety preserves its stricter disconnected-workspace policy.
 		await command.handler("reconnect", runner.createCommandContext());
 		expect(h!.session.getActiveToolNames()).toContain("bash");
 		expect(h!.session.getToolDefinition("bash")).not.toBe(original);
-		h!.setResponses([
-			call("read_output", { reference: saved }),
-			answer("Read retained client output."),
-		]);
+		h!.setResponses([call("read_output", { reference: saved }), answer("Read retained client output.")]);
 		await h!.session.prompt("Read the retained client result after reconnect.");
-		expect(getMessageText(getToolResult(h!, "read_output"))).toContain(
-			"synthetic-client-only-result",
-		);
+		expect(getMessageText(getToolResult(h!, "read_output"))).toContain("synthetic-client-only-result");
 		expect(h!.session.getActiveToolNames()).toContain("background_stop");
 		h!.setResponses([
 			call("bash", { command: `cat ${count}; id -u`, background: true }),
 			answer("Restarted shell access."),
 			answer("New connection completed."),
 		]);
-		await h!.session.prompt(
-			"Check the original count through the new connection.",
-		);
+		await h!.session.prompt("Check the original count through the new connection.");
 		await vi.waitFor(
-			() =>
-				expect(
-					h!.session.messages.some(
-						(m) => getMessageText(m) === "New connection completed.",
-					),
-				).toBe(true),
+			() => expect(h!.session.messages.some((m) => getMessageText(m) === "New connection completed.")).toBe(true),
 			{ timeout: 5000 },
 		);
 		expect(notices()).toHaveLength(2);

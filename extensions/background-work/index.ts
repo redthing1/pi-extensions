@@ -114,23 +114,26 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 				: {}),
 		}));
 		return {
-			customType: "background-result",
-			content: ready
-				.map((job, index) =>
-					job.monitor
-						? [
-								describe(job, false),
-								job.fullOutputPath && `Full output: ${job.fullOutputPath}`,
-								views[index].preview,
-								job.diagnostic,
-							]
-								.filter(Boolean)
-								.join("\n")
-						: describe(job),
-				)
-				.join("\n\n"),
-			display: true,
-			details: { backgroundWork: { jobs: views } },
+			commit: jobs.receipt(ready),
+			message: {
+				customType: "background-result",
+				content: ready
+					.map((job, index) =>
+						job.monitor
+							? [
+									describe(job, false),
+									job.fullOutputPath && `Full output: ${job.fullOutputPath}`,
+									views[index].preview,
+									job.diagnostic,
+								]
+									.filter(Boolean)
+									.join("\n")
+							: describe(job),
+					)
+					.join("\n\n"),
+				display: true,
+				details: { backgroundWork: { jobs: views } },
+			},
 		};
 	}
 
@@ -158,7 +161,10 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 				active.length ? `${active.length} background job${active.length === 1 ? "" : "s"}` : "",
 				pending ? `${pending} update${pending === 1 ? "" : "s"} pending` : "",
 				muted
-					? ctx.ui.theme.fg("muted", muted === active.length ? "automatic updates off" : `${muted} with updates off`)
+					? ctx.ui.theme.fg(
+							"muted",
+							muted === active.length ? "automatic updates off" : `${muted} with updates off`,
+						)
 					: "",
 			]
 				.filter(Boolean)
@@ -173,11 +179,12 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 			if (Number.isFinite(due)) deliveryTimer = setTimeout(schedule, Math.max(0, due - Date.now()));
 			return;
 		}
-		pi.sendMessage(messageFor(ready), {
+		const handoff = messageFor(ready);
+		pi.sendMessage(handoff.message, {
 			triggerTurn: true,
 			deliverAs: "followUp",
+			onDelivered: handoff.commit,
 		});
-		for (const job of ready) jobs.collect(job);
 	}
 
 	pi.on("turn_end", (event) => {
@@ -192,10 +199,10 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 			return;
 		const ready = readyJobs();
 		if (!ready.length) return;
-		const message = messageFor(ready);
-		for (const job of ready) jobs.collect(job);
+		const handoff = messageFor(ready);
 		return {
-			entries: [{ type: "custom_message", ...message }],
+			onCommitted: handoff.commit,
+			entries: [...event.entries, { type: "custom_message", ...handoff.message }],
 			continue: true,
 		};
 	});
@@ -212,7 +219,7 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 	}
 	pi.on("ui_interrupt", (_event, context) => mute(context));
 
-	function receipt(job: Job, reason: "started" | "promoted" | "released" | "timeout" = "started") {
+	function receipt(job: Job, reason: "started" | "promoted" | "released" | "timeout" | "steering" = "started") {
 		const introduction =
 			reason === "released" || (reason === "promoted" && job.promotion === "manual")
 				? `The user chose to continue without waiting for job ${job.id}. `
@@ -289,7 +296,8 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 				if (args.background && context.mode !== "tui")
 					throw new Error("Managed background commands require the terminal UI.");
 				const access = workspace.current();
-				if (access.kind === "unavailable") throw new Error("Active workspace is unavailable; no command was launched.");
+				if (access.kind === "unavailable")
+					throw new Error("Active workspace is unavailable; no command was launched.");
 				if (access.kind === "ready") access.workspace.assertActive();
 				const { background, ...command } = args;
 				// Programmatic callers keep their awaited-result contract unless they explicitly request background work.
@@ -321,9 +329,9 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 		};
 	}
 
-	const promote = () => jobs.promote();
+	const promote = () => ctx?.foreground.release() ?? 0;
 	const promoteCommand = (context: ExtensionContext) => {
-		if (!promote()) context.ui.notify("No foreground shell command or background wait is active.", "info");
+		if (!promote()) context.ui.notify("No managed foreground work is waiting.", "info");
 	};
 	pi.registerShortcut("ctrl+b", {
 		id: "background.promote",
@@ -333,7 +341,9 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 	pi.registerCommand("background", {
 		description: "Background the foreground command or release a wait; mute disables automatic updates",
 		getArgumentCompletions: (prefix) =>
-			"mute".startsWith(prefix) ? [{ value: "mute", label: "mute — disable automatic updates; keep work running" }] : null,
+			"mute".startsWith(prefix)
+				? [{ value: "mute", label: "mute — disable automatic updates; keep work running" }]
+				: null,
 		handler: async (args, context) => {
 			if (args.trim() === "mute") mute(context, true);
 			else if (!args.trim()) promoteCommand(context);
@@ -368,8 +378,7 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 				name: "monitor",
 				label: "Monitor",
 				renderShell: "self",
-				description:
-					`Run a watcher in the background. Each nonblank output line is an event delivered automatically; print only meaningful changes, not raw logs. Use background_status or background_stop with the returned job id. Stops after ${MONITOR_TIMEOUT} seconds by default (maximum ${MAX_MONITOR_TIMEOUT}).`,
+				description: `Run a watcher in the background. Each nonblank output line is an event delivered automatically; print only meaningful changes, not raw logs. Use background_status or background_stop with the returned job id. Stops after ${MONITOR_TIMEOUT} seconds by default (maximum ${MAX_MONITOR_TIMEOUT}).`,
 				parameters: Type.Object({
 					command: Type.String({
 						description: "Shell command that prints one concise event per line",
@@ -470,13 +479,13 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 							? `Wait for a background command to finish, up to ${WAIT_SECONDS} seconds. Returns its final result or a still-running status.`
 							: "Stop a background job and return its final state and output.",
 					parameters: Type.Object({ id: Type.String() }),
-					async execute(_id, args, signal) {
+					async execute(_id, args, signal, _update, context) {
 						const owner = jobs;
 						const job = owner.get(args.id);
 						if (action === "stop") owner.stop(job);
-						const outcome = await owner.wait(job, signal, action);
+						const outcome = await owner.wait(job, signal);
 						if (outcome !== "completed" && !terminal(job)) return receipt(job, outcome);
-						job.announced = true;
+						context.onResultCommitted(() => owner.collect(job));
 						return reply(describe(job), [job]);
 					},
 				}),

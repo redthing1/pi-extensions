@@ -43,6 +43,7 @@ export interface ManagedChildUpdate {
 	progress: ManagedChildProgress;
 	usage: ManagedChildUsage;
 	toolCalls: readonly ManagedChildToolCall[];
+	totalToolCalls?: number;
 	latestText?: string;
 }
 
@@ -51,6 +52,7 @@ export interface ManagedChildControl {
 }
 
 export interface ManagedChildResult {
+	totalToolCalls?: number;
 	outcome: ManagedChildOutcome;
 	output: string;
 	error?: string;
@@ -106,6 +108,7 @@ export async function runManagedChild(
 		cost: 0,
 	};
 	const toolCalls: ManagedChildToolCall[] = [];
+	let totalToolCalls = 0;
 	const startedAt = Date.now();
 	const progress: ManagedChildProgress = {
 		startedAt,
@@ -135,6 +138,7 @@ export async function runManagedChild(
 				progress: { ...progress },
 				usage: { ...usage },
 				toolCalls: toolCalls.map((tool) => ({ ...tool })),
+				totalToolCalls,
 				latestText: output,
 			});
 		} catch (error) {
@@ -226,7 +230,8 @@ export async function runManagedChild(
 					if (killTimer) clearTimeout(killTimer);
 					if (exitTimer) clearTimeout(exitTimer);
 					signal.removeEventListener("abort", abort);
-					for (const response of pending.values()) response.reject(new Error("Child exited before accepting input."));
+					for (const response of pending.values())
+						response.reject(new Error("Child exited before accepting input."));
 					pending.clear();
 					resolve(result);
 				};
@@ -324,6 +329,7 @@ export async function runManagedChild(
 						const id = stringField(event, "toolCallId") ?? `unknown-${toolCalls.length + 1}`;
 						const toolName = stringField(event, "toolName") ?? "unknown";
 						const preview = previewUnknown(event.args);
+						totalToolCalls++;
 						toolCalls.push({ id, name: toolName, preview, status: "running", startedAt: now });
 						snapshotProgress();
 						return;
@@ -337,6 +343,10 @@ export async function runManagedChild(
 							call.finishedAt = now;
 							call.status = booleanField(event, "isError") ? "failed" : "completed";
 							if (call.status === "failed") call.error = toolError(event.result);
+							while (toolCalls.filter((tool) => tool.status !== "running").length > 64) {
+								const index = toolCalls.findIndex((tool) => tool.status !== "running");
+								toolCalls.splice(index, 1);
+							}
 						}
 						snapshotProgress();
 						return;
@@ -368,6 +378,14 @@ export async function runManagedChild(
 					buffer += chunk.toString();
 					const lines = buffer.split("\n");
 					buffer = lines.pop() ?? "";
+					if (
+						Buffer.byteLength(buffer) > 16_777_216 ||
+						lines.some((line) => Buffer.byteLength(line) > 16_777_216)
+					) {
+						buffer = "";
+						failTransport("Child RPC message exceeded 16 MiB.");
+						return;
+					}
 					for (const line of lines) processLine(line);
 					drainExit();
 				});
@@ -375,7 +393,11 @@ export async function runManagedChild(
 					failTransport(`Child stdout failed: ${errorText(error)}`);
 				});
 				child.stderr.on("data", (chunk) => {
-					stderr += chunk.toString();
+					const diagnostic = Buffer.from(stderr + chunk.toString());
+					stderr =
+						diagnostic.length > 65_536
+							? "[Earlier diagnostics omitted]\n" + diagnostic.subarray(-65_000).toString("utf8")
+							: diagnostic.toString("utf8");
 					drainExit();
 				});
 				child.stderr.on("error", (error) => {
@@ -417,7 +439,8 @@ export async function runManagedChild(
 					try {
 						request.onControl?.({
 							async send(message) {
-								if (closing || settled || signal.aborted) throw new Error("Child is no longer accepting input.");
+								if (closing || settled || signal.aborted)
+									throw new Error("Child is no longer accepting input.");
 								sending += 1;
 								try {
 									await initial;
@@ -488,6 +511,7 @@ export async function runManagedChild(
 				exitSignal,
 				stderr,
 				model: childModel,
+				totalToolCalls,
 				toolCalls,
 				usage,
 				progress,
@@ -524,6 +548,7 @@ export async function runManagedChild(
 			exitSignal,
 			stderr,
 			model: childModel,
+			totalToolCalls,
 			toolCalls,
 			usage,
 			progress,

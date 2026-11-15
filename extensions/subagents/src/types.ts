@@ -1,3 +1,4 @@
+import type { ForegroundWaitOutcome } from "@earendil-works/pi-coding-agent";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { WorkspaceChildOperations } from "../../shared/active-workspace.ts";
 import type { ChildLaunchContribution, ChildRunIntent } from "../../shared/child-runtime.ts";
@@ -111,6 +112,7 @@ export interface ChildView {
 }
 
 export interface ChildMessage {
+	readonly id: number;
 	readonly direction: "parent" | "child";
 	readonly text: string;
 	readonly createdAt: number;
@@ -163,10 +165,10 @@ export interface SubagentToolDetails {
 	presentations: readonly ChildPresentation[];
 	error?: string;
 	offset?: number;
-	omittedChildren?: number;
 	moreChildren?: boolean;
 	recipientLabel?: string;
 	timedOut?: boolean;
+	waitOutcome?: ForegroundWaitOutcome;
 }
 
 export interface ChildLaunchRequest {

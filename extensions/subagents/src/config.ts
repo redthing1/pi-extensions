@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { SubagentConfig } from "./types.ts";
 
 const DEFAULT_MAX_CONCURRENCY = 4;
+export const MAX_RETAINED_SUBAGENTS = 64;
 
 export function loadSubagentConfig(): SubagentConfig {
 	try {

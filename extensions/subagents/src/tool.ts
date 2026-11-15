@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
-import { defineTool, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+	defineTool,
+	FOREGROUND_WAIT_MS,
+	type ExtensionAPI,
+	type ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import type { Static } from "typebox";
 import {
 	observeActiveWorkspace,
@@ -16,6 +21,7 @@ import {
 	prepareChildLaunchContributions,
 } from "../../shared/child-runtime.ts";
 import { registerBackgroundRuns } from "./background.ts";
+import { waitForHandoff } from "./handoff.ts";
 import { childIntent, resolveCommission } from "./commission.ts";
 import {
 	renderLifecycleCall,
@@ -24,22 +30,13 @@ import {
 	renderSubagentSendCall,
 	renderSubagentSendResult,
 } from "./render.ts";
-import {
-	childPresentations,
-	compactTargets,
-	formatList,
-	formatStarted,
-	formatTargets,
-	inspectionPresentations,
-	resultPage,
-	targetSummary,
-} from "./results.ts";
+import { errorResult, toolResult, formatList, formatStarted, inspectionPresentations } from "./results.ts";
 import type { SubagentScheduler } from "./scheduler.ts";
 import { StartSchema, ListSchema, RunIdsSchema, SendSchema, WaitSchema } from "./schema.ts";
-import type { CommissionInput, PreparedCommission, RunTargetView, SubagentToolDetails } from "./types.ts";
+import type { CommissionInput, PreparedCommission, SubagentToolDetails } from "./types.ts";
 
 type StartParams = Static<typeof StartSchema>;
-const DEFAULT_WAIT_SECONDS = 30;
+const DEFAULT_WAIT_SECONDS = FOREGROUND_WAIT_MS / 1000;
 
 export type SubagentIntegrations = ChildRuntimeContributors;
 
@@ -50,6 +47,7 @@ export function registerSubagentTools(
 ): void {
 	registerBackgroundRuns(pi, scheduler);
 	const workspaces = observeActiveWorkspace(pi, (access) => {
+		if (access.kind === "unavailable") scheduler.mute();
 		if (access.kind === "ready" && access.workspace.children) {
 			for (const name of ["subagent", "subagent_wait", "subagent_list", "subagent_cancel", "subagent_send"]) {
 				access.workspace.registerCompatibleTool(name);
@@ -61,8 +59,7 @@ export function registerSubagentTools(
 		defineTool<typeof StartSchema, SubagentToolDetails>({
 			name: "subagent",
 			label: "Subagent",
-			description:
-				"Delegate distinct, self-contained work with exact tools. Foreground waits for results; background returns child IDs and announces each completion.",
+			description: "Delegate focused work with explicit tools. Findings and completion are reported automatically.",
 			promptSnippet: "Delegate a distinct workstream to its own context",
 			parameters: StartSchema,
 			executionMode: "parallel",
@@ -103,30 +100,7 @@ export function registerSubagentTools(
 						return toolResult("start", [batch], formatStarted(batch));
 					}
 					onUpdate?.(toolResult("start", [batch], formatStarted(batch)));
-					try {
-						const targets = await scheduler.wait(ids, signal, (updated) =>
-							onUpdate?.(toolResult("start", updated, formatTargets(updated))),
-						);
-						const page = resultPage(targets);
-						const output = page.text;
-						if (page.nextOffset === undefined) scheduler.acknowledge(ids);
-						return toolResult("start", [scheduler.batch(batch.id)], output);
-					} catch (error) {
-						if (signal?.aborted) {
-							try {
-								await scheduler.cancel(ids);
-							} catch (cancelError) {
-								throw combinedError(
-									"Foreground subagent wait was interrupted",
-									error,
-									"cancellation failed",
-									cancelError,
-								);
-							}
-							throw new Error("Foreground subagents were interrupted and cancelled.");
-						}
-						throw error;
-					}
+					return await waitForHandoff(scheduler, { operation: "start", ids, context: ctx, signal, onUpdate });
 				} catch (error) {
 					return errorResult("start", error, admittedBatchId ? scheduler.targets(ids) : []);
 				}
@@ -140,39 +114,20 @@ export function registerSubagentTools(
 		defineTool<typeof WaitSchema, SubagentToolDetails>({
 			name: "subagent_wait",
 			label: "Subagent Wait",
-			description:
-				"Wait for all selected children and collect their results. A timeout returns status without collecting. Large results include the exact next-page call.",
-			promptSnippet: "Wait for background subagent results",
+			description: "Receive findings or results from selected children, waiting briefly when necessary.",
+			promptSnippet: "Receive subagent findings and results",
 			parameters: WaitSchema,
 			executionMode: "parallel",
-			async execute(_toolCallId, params, signal, onUpdate) {
-				try {
-					const timeoutSeconds = params.timeoutSeconds === undefined ? DEFAULT_WAIT_SECONDS : params.timeoutSeconds;
-					const targets = await scheduler.wait(
-						params.ids,
-						signal,
-						(updated) => onUpdate?.(toolResult("wait", updated, formatTargets(updated))),
-						timeoutSeconds === null ? undefined : timeoutSeconds * 1000,
-					);
-					if (targets.some((target) => target.finishedAt === undefined)) {
-						const result = toolResult(
-							"wait",
-							targets,
-							`Time limit reached; no results collected.\n\n${targets.map(targetSummary).join("\n")}`,
-						);
-						result.details.timedOut = true;
-						return result;
-					}
-					const page = resultPage(targets, params.offset);
-					const output = page.text;
-					if (page.nextOffset === undefined) {
-						scheduler.acknowledge(params.ids);
-						for (const target of targets) if (target.kind === "child") target.collected = true;
-					}
-					return toolResult("wait", targets, output, params.offset);
-				} catch (error) {
-					return errorResult("wait", error, []);
-				}
+			async execute(_toolCallId, params, signal, onUpdate, ctx) {
+				return waitForHandoff(scheduler, {
+					operation: "wait",
+					ids: params.ids,
+					context: ctx,
+					signal,
+					onUpdate,
+					timeoutSeconds: params.timeoutSeconds,
+					offset: params.offset,
+				});
 			},
 			renderCall: (args, theme) => renderLifecycleCall("subagent_wait", args, theme),
 			renderResult: (result, options, theme) => renderSubagentResult(result, options.expanded, theme),
@@ -188,7 +143,7 @@ export function registerSubagentTools(
 			promptSnippet: "List current subagent runs",
 			parameters: ListSchema,
 			executionMode: "parallel",
-			async execute(_id, params) {
+			async execute(_id, params, _signal, _onUpdate, ctx) {
 				try {
 					if (params.messageOffset !== undefined && params.ids?.length !== 1)
 						throw new Error("Use messageOffset with exactly one child ID.");
@@ -205,7 +160,8 @@ export function registerSubagentTools(
 					const visible = all
 						.slice(start)
 						.filter(
-							(child) => params.ids || params.includeCollected || !child.collected || pendingMessages.has(child.id),
+							(child) =>
+								params.ids || params.includeCollected || !child.collected || pendingMessages.has(child.id),
 						);
 					const shown = [];
 					const parts: string[] = [];
@@ -217,17 +173,25 @@ export function registerSubagentTools(
 						parts.push(part);
 						bytes += Buffer.byteLength(part);
 					}
-					const omitted =
-						params.ids || params.includeCollected
-							? 0
-							: all.filter((child) => child.collected && !pendingMessages.has(child.id)).length;
-					if (omitted) parts.push(`${omitted} collected children omitted; includeCollected=true shows history.`);
+
 					if (shown.length < visible.length)
-						parts.push(`[More children: subagent_list ${JSON.stringify({ ...params, after: shown.at(-1)!.id })}]`);
+						parts.push(
+							`[More children: subagent_list ${JSON.stringify({ ...params, after: shown.at(-1)!.id })}]`,
+						);
 					const result = toolResult("list", shown, parts.join("\n\n") || "No outstanding subagents.");
-					result.details.omittedChildren = omitted;
 					result.details.moreChildren = shown.length < visible.length;
-					if (params.ids) result.details.presentations = inspectionPresentations(shown, params.messageOffset);
+					if (params.ids) {
+						result.details.presentations = inspectionPresentations(shown, params.messageOffset);
+						for (const child of shown) {
+							const displayed =
+								result.details.presentations?.find((presentation) => presentation.id === child.id)?.messages ??
+								[];
+							const messages =
+								scheduler.notices().find((notice) => notice.child.id === child.id)?.messages ?? [];
+							const selected = messages.filter((message) => displayed.some((entry) => entry.id === message.id));
+							ctx.onResultCommitted(() => scheduler.markNotified(child.id, false, selected));
+						}
+					}
 					return result;
 				} catch (error) {
 					return errorResult("list", error, []);
@@ -242,35 +206,18 @@ export function registerSubagentTools(
 		defineTool<typeof RunIdsSchema, SubagentToolDetails>({
 			name: "subagent_cancel",
 			label: "Subagent Cancel",
-			description:
-				`Cancel selected children and wait up to ${DEFAULT_WAIT_SECONDS} seconds for cleanup. Pending cancellation continues in the background. Completed siblings keep their uncollected results.`,
+			description: `Cancel selected children and wait up to ${DEFAULT_WAIT_SECONDS} seconds for cleanup.`,
 			promptSnippet: "Cancel subagent runs explicitly",
 			parameters: RunIdsSchema,
 			executionMode: "parallel",
-			async execute(_toolCallId, params, signal, onUpdate) {
-				const deadline = new AbortController();
-				const waitSignal = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
-				const timer = setTimeout(() => deadline.abort(), DEFAULT_WAIT_SECONDS * 1000);
+			async execute(_toolCallId, params, signal, onUpdate, ctx) {
 				try {
-					const targets = await scheduler.cancel(params.ids, waitSignal, (updated) =>
-						onUpdate?.(toolResult("cancel", updated, formatList(updated))),
-					);
-					return toolResult("cancel", targets, formatTargets(targets));
+					signal?.throwIfAborted();
+					scheduler.requestCancel(params.ids);
 				} catch (error) {
-					if (deadline.signal.aborted && !signal?.aborted) {
-						const targets = scheduler.targets(params.ids);
-						const result = toolResult(
-							"cancel",
-							targets,
-							`Cancellation is still in progress; no results collected. Use subagent_list or subagent_wait to follow progress.\n\n${formatList(targets)}`,
-						);
-						result.details.timedOut = true;
-						return result;
-					}
 					return errorResult("cancel", error, []);
-				} finally {
-					clearTimeout(timer);
 				}
+				return waitForHandoff(scheduler, { operation: "cancel", ids: params.ids, context: ctx, signal, onUpdate });
 			},
 			renderCall: (args, theme) => renderLifecycleCall("subagent_cancel", args, theme),
 			renderResult: (result, options, theme) => renderSubagentResult(result, options.expanded, theme),
@@ -312,7 +259,9 @@ export function registerSubagentTools(
 				return {
 					invalidate() {},
 					render: (width) =>
-						renderSubagentSendCall({ ...args, label: context.state.label }, context.expanded, theme).render(width),
+						renderSubagentSendCall({ ...args, label: context.state.label }, context.expanded, theme).render(
+							width,
+						),
 				};
 			},
 			renderResult: (result, options, theme, context) => {
@@ -432,35 +381,4 @@ function combinedError(primaryLabel: string, primary: unknown, secondaryLabel: s
 
 function errorText(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
-}
-
-function toolResult(
-	operation: SubagentToolDetails["operation"],
-	targets: readonly RunTargetView[],
-	output: string,
-	offset?: number,
-): AgentToolResult<SubagentToolDetails> {
-	const presentations = childPresentations(targets, operation !== "list");
-	return {
-		content: [{ type: "text", text: output }],
-		details: { operation, targets: compactTargets(targets), presentations, offset },
-	};
-}
-
-function errorResult(
-	operation: SubagentToolDetails["operation"],
-	error: unknown,
-	targets: readonly RunTargetView[],
-): AgentToolResult<SubagentToolDetails> {
-	const message = error instanceof Error ? error.message : String(error);
-	const presentations = childPresentations(targets, operation !== "list");
-	return {
-		content: [{ type: "text", text: message }],
-		details: {
-			operation,
-			targets: compactTargets(targets),
-			presentations,
-			error: message,
-		},
-	};
 }

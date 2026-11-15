@@ -10,6 +10,17 @@ const { createHarness, createTestUiContext, getMessageText, getToolResult } = aw
 	pathToFileURL(join(process.env.PI_BACKGROUND_CHECKOUT!, "packages/coding-agent/test/suite/harness.ts")).href
 );
 const harnesses: Awaited<ReturnType<typeof createHarness>>[] = [];
+
+test("delivery acknowledges only its captured event prefix", () => {
+	const events = new MonitorEvents();
+	events.append("first\n");
+	const received = events.cursor;
+	events.append("second\n");
+	events.collect(received);
+	expect(events.pending).toEqual(["second"]);
+	events.collect(received);
+	expect(events.pending).toEqual(["second"]);
+});
 const answer = (text: string) => fauxAssistantMessage(text);
 const call = (name: string, args: Record<string, unknown>) =>
 	fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
@@ -142,34 +153,41 @@ test("a live event wakes an idle agent; completion does not replay the event", a
 	expect(getMessageText(notices(h)[1])).not.toContain("ready: €");
 });
 
-test.each([7, "timeout:5"])("failed monitor %s delivers only pending events and retains output for inspection", async (outcome) => {
-	const fixture = await setup(undefined, undefined, outcome);
-	const { h } = fixture;
-	h.setResponses([call("monitor", { command: "synthetic failure" }), answer("Watching."), answer("Received first.")]);
-	await h.session.prompt("Watch.");
-	fixture.emit("delivered\n");
-	await vi.waitFor(() => expect(h.getPendingResponseCount()).toBe(0));
-	expect(notices(h)).toHaveLength(1);
-	await h.session.extensionRunner.emit({ type: "ui_prompt_start" });
-	fixture.emit("remaining\n");
-	await fixture.finish();
-	h.setResponses([answer("Failure received.")]);
-	await h.session.extensionRunner.emit({ type: "ui_prompt_end" });
-	await vi.waitFor(() => expect(h.getPendingResponseCount()).toBe(0));
-	expect(notices(h)).toHaveLength(2);
-	const final = getMessageText(notices(h)[1]);
-	expect(final).not.toContain("delivered");
-	expect(final.match(/remaining/g)).toHaveLength(1);
-	expect(final).toContain(outcome === 7 ? "exit 7" : "Command timed out after 5 seconds");
-	const view = notices(h)[1].details.backgroundWork.jobs[0];
-	expect(view.preview).toBe("remaining");
-	if (outcome !== 7) expect(view.diagnostic).toBe("Command timed out after 5 seconds");
-	h.setResponses([call("background_status", { id: "1" }), answer("Inspected.")]);
-	await h.session.prompt("Inspect the retained output.");
-	const inspected = getMessageText(getToolResult(h, "background_status"));
-	expect(inspected.match(/delivered/g)).toHaveLength(1);
-	expect(inspected.match(/remaining/g)).toHaveLength(1);
-});
+test.each([7, "timeout:5"])(
+	"failed monitor %s delivers only pending events and retains output for inspection",
+	async (outcome) => {
+		const fixture = await setup(undefined, undefined, outcome);
+		const { h } = fixture;
+		h.setResponses([
+			call("monitor", { command: "synthetic failure" }),
+			answer("Watching."),
+			answer("Received first."),
+		]);
+		await h.session.prompt("Watch.");
+		fixture.emit("delivered\n");
+		await vi.waitFor(() => expect(h.getPendingResponseCount()).toBe(0));
+		expect(notices(h)).toHaveLength(1);
+		await h.session.extensionRunner.emit({ type: "ui_prompt_start" });
+		fixture.emit("remaining\n");
+		await fixture.finish();
+		h.setResponses([answer("Failure received.")]);
+		await h.session.extensionRunner.emit({ type: "ui_prompt_end" });
+		await vi.waitFor(() => expect(h.getPendingResponseCount()).toBe(0));
+		expect(notices(h)).toHaveLength(2);
+		const final = getMessageText(notices(h)[1]);
+		expect(final).not.toContain("delivered");
+		expect(final.match(/remaining/g)).toHaveLength(1);
+		expect(final).toContain(outcome === 7 ? "exit 7" : "Command timed out after 5 seconds");
+		const view = notices(h)[1].details.backgroundWork.jobs[0];
+		expect(view.preview).toBe("remaining");
+		if (outcome !== 7) expect(view.diagnostic).toBe("Command timed out after 5 seconds");
+		h.setResponses([call("background_status", { id: "1" }), answer("Inspected.")]);
+		await h.session.prompt("Inspect the retained output.");
+		const inspected = getMessageText(getToolResult(h, "background_status"));
+		expect(inspected.match(/delivered/g)).toHaveLength(1);
+		expect(inspected.match(/remaining/g)).toHaveLength(1);
+	},
+);
 
 test("an open form holds events, then delivers one batch at the safe boundary", async () => {
 	const fixture = await setup();
@@ -232,35 +250,38 @@ test("explicit interruption discards pending events and stays quiet on a new top
 	expect(notices(h)).toHaveLength(0);
 });
 
-test.each(["interrupt", "command"])("idle %s silences existing work without stopping it or future work", async (action) => {
-	const fixture = await setup();
-	const { h } = fixture;
-	h.setResponses([call("monitor", { command: "synthetic watcher" }), answer("Watching.")]);
-	await h.session.prompt("Watch.");
-	if (action === "interrupt") await h.session.extensionRunner.emit({ type: "ui_interrupt" });
-	else await h.session.prompt("/background mute");
-	await tick();
-	expect(fixture.aborted).toBe(false);
-	expect(fixture.notify).toHaveBeenCalledWith("Automatic updates off · background work continues", "info");
-	expect(fixture.status.mock.calls.at(-1)?.[1]).toContain("automatic updates off");
-	fixture.emit("retained while quiet\n");
-	await tick();
-	expect(notices(h)).toHaveLength(0);
-	h.setResponses([call("background_status", { id: "1" }), answer("Inspected.")]);
-	await h.session.prompt("Inspect the watcher.");
-	expect(getMessageText(getToolResult(h, "background_status"))).toContain("retained while quiet");
-	expect(notices(h)).toHaveLength(0);
-	h.setResponses([call("monitor", { command: "new watcher" }), answer("Watching the new source.")]);
-	await h.session.prompt("Watch another source.");
-	expect(fixture.status.mock.calls.at(-1)?.[1]).toContain("1 with updates off");
-	h.setResponses([answer("New event received."), answer("New watcher completed.")]);
-	fixture.emit("new source event\n");
-	await vi.waitFor(() => expect(notices(h)).toHaveLength(1));
-	await fixture.finish();
-	await vi.waitFor(() => expect(notices(h)).toHaveLength(2));
-	expect(notices(h).every((message) => !getMessageText(message).includes("retained while quiet"))).toBe(true);
-	expect(fixture.aborted).toBe(false);
-});
+test.each(["interrupt", "command"])(
+	"idle %s silences existing work without stopping it or future work",
+	async (action) => {
+		const fixture = await setup();
+		const { h } = fixture;
+		h.setResponses([call("monitor", { command: "synthetic watcher" }), answer("Watching.")]);
+		await h.session.prompt("Watch.");
+		if (action === "interrupt") await h.session.extensionRunner.emit({ type: "ui_interrupt" });
+		else await h.session.prompt("/background mute");
+		await tick();
+		expect(fixture.aborted).toBe(false);
+		expect(fixture.notify).toHaveBeenCalledWith("Automatic updates off · background work continues", "info");
+		expect(fixture.status.mock.calls.at(-1)?.[1]).toContain("automatic updates off");
+		fixture.emit("retained while quiet\n");
+		await tick();
+		expect(notices(h)).toHaveLength(0);
+		h.setResponses([call("background_status", { id: "1" }), answer("Inspected.")]);
+		await h.session.prompt("Inspect the watcher.");
+		expect(getMessageText(getToolResult(h, "background_status"))).toContain("retained while quiet");
+		expect(notices(h)).toHaveLength(0);
+		h.setResponses([call("monitor", { command: "new watcher" }), answer("Watching the new source.")]);
+		await h.session.prompt("Watch another source.");
+		expect(fixture.status.mock.calls.at(-1)?.[1]).toContain("1 with updates off");
+		h.setResponses([answer("New event received."), answer("New watcher completed.")]);
+		fixture.emit("new source event\n");
+		await vi.waitFor(() => expect(notices(h)).toHaveLength(1));
+		await fixture.finish();
+		await vi.waitFor(() => expect(notices(h)).toHaveLength(2));
+		expect(notices(h).every((message) => !getMessageText(message).includes("retained while quiet"))).toBe(true);
+		expect(fixture.aborted).toBe(false);
+	},
+);
 
 test("noisy producer is aborted and delivers one explicit failure", async () => {
 	const fixture = await setup();
@@ -302,9 +323,15 @@ test("successive events are batched after the delivery interval, without polling
 test("waiting collects final events without an extra automatic continuation", async () => {
 	const fixture = await setup();
 	const { h } = fixture;
-	h.setResponses([call("monitor", { command: "synthetic watcher" }), call("background_wait", { id: "1" }), answer("Done.")]);
+	h.setResponses([
+		call("monitor", { command: "synthetic watcher" }),
+		call("background_wait", { id: "1" }),
+		answer("Done."),
+	]);
 	const run = h.session.prompt("Wait for the synthetic watcher to finish.");
-	await vi.waitFor(() => expect(h.eventsOfType("tool_execution_start").some((e) => e.toolName === "background_wait")).toBe(true));
+	await vi.waitFor(() =>
+		expect(h.eventsOfType("tool_execution_start").some((e) => e.toolName === "background_wait")).toBe(true),
+	);
 	fixture.emit("final fragment");
 	await fixture.finish();
 	await run;
