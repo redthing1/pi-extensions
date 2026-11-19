@@ -47,6 +47,11 @@ export default function registerFixture(pi: ExtensionAPI): void {
 		if (last.role === "user" && text.startsWith("RUN_")) {
 			mode = text.trim();
 			retried = false;
+			if (mode === "RUN_BACKGROUND_REWAIT")
+				return call("bash", {
+					background: true,
+					command: "while [ ! -e /workspace/release ]; do sleep 0.1; done; printf 'REMOTE_JOB_OK '; id -u",
+				});
 			const task = {
 				label: "fixture",
 				task: mode.includes("MESSAGE") ? "MESSAGE" : "SLOW",
@@ -72,11 +77,16 @@ export default function registerFixture(pi: ExtensionAPI): void {
 		const ids = [...new Set(text.match(/child-[0-9a-f-]+/g) ?? [])];
 		if (text.startsWith("Subagent updates:"))
 			return ids.length ? call("subagent_wait", { ids }) : fauxAssistantMessage("UPDATE_RECEIVED");
+		if (text.includes("REMOTE_JOB_OK 10001")) return fauxAssistantMessage("JOB_COMPLETION_RECEIVED");
 		if (last.role === "user") return fauxAssistantMessage("NEW_REQUEST_RECEIVED");
 		if (last.role === "toolResult") {
+			if (mode === "RUN_BACKGROUND_REWAIT") {
+				const id = /Job (\d+) \(/.exec(text)?.[1];
+				if (id) return call("background_wait", { id });
+			}
 			if (last.toolName === "subagent" && text.startsWith("Started"))
 				return call(mode.includes("CANCEL") ? "subagent_cancel" : "subagent_wait", { ids });
-			if (mode.includes("REWAIT") && !retried && /chose to continue|allowance reached/.test(text)) {
+			if (mode.includes("REWAIT") && !retried && /chose to continue|Wait limit reached/.test(text)) {
 				retried = true;
 				return call("subagent_wait", { ids });
 			}
@@ -120,7 +130,7 @@ export default function registerFixture(pi: ExtensionAPI): void {
 	pi.on("tool_execution_end", (event) =>
 		audit("tool_end", {
 			name: event.toolName,
-			outcome: event.result?.details?.waitOutcome,
+			outcome: event.result?.details?.waitOutcome ?? event.result?.details?.backgroundWork?.receipt,
 			duration: event.durationMs,
 			error: event.isError,
 			text: contentText(event.result.content).slice(0, 1000),

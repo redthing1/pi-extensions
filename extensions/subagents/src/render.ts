@@ -1,6 +1,7 @@
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { type ExtensionContext, getMarkdownTheme, type MessageRenderOptions } from "@earendil-works/pi-coding-agent";
 import { Box, type Component, Container, Markdown, Spacer, Text, TruncatedText } from "@earendil-works/pi-tui";
+import { waitNotices } from "../../shared/foreground-wait.ts";
 import type {
 	BatchView,
 	ChildPresentation,
@@ -167,23 +168,16 @@ function renderRuns(details: SubagentToolDetails, text: string, expanded: boolea
 	const children = uniqueChildren(details.targets);
 	const presentations = presentationMap(details.presentations);
 	const state = details.error ? "failed" : aggregateState(details.targets);
+	const waitLabel =
+		details.waitOutcome && details.waitOutcome !== "ready" ? waitNotices[details.waitOutcome]?.label : undefined;
 	const backgroundStart =
 		!details.error &&
 		details.operation === "start" &&
 		details.targets.some((target) => target.kind === "batch" && target.background);
 	container.addChild(
 		new TruncatedText(
-			details.waitOutcome && details.waitOutcome !== "ready"
-				? theme.fg(
-						"toolTitle",
-						theme.bold(
-							details.waitOutcome === "released"
-								? "Continuing without waiting"
-								: details.waitOutcome === "steering"
-									? "Receiving your message"
-									: "Wait ended",
-						),
-					)
+			waitLabel
+				? theme.fg("toolTitle", theme.bold(waitLabel))
 				: backgroundStart
 					? theme.fg("toolTitle", theme.bold("Started in background"))
 					: `${stateGlyph(state, theme)} ${children.length === 1 ? childIdentity(children[0], theme) + theme.fg("dim", ` · ${state}`) : theme.fg("toolTitle", theme.bold(aggregateLabel(children, state)))}${statsSuffix(details.targets, children, presentations, theme)}`,

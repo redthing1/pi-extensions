@@ -5,6 +5,7 @@ import {
 	type ExtensionToolContext,
 	type ForegroundControl,
 } from "@earendil-works/pi-coding-agent";
+import type { WaitNoticeOutcome } from "../shared/foreground-wait.ts";
 import { MonitorEvents } from "./monitor.ts";
 
 export type ShellTool = ReturnType<typeof createBashToolDefinition>;
@@ -14,7 +15,7 @@ type Update = NonNullable<Parameters<ShellTool["execute"]>[3]>;
 const MAX_RUNNING = 8;
 const MAX_RETAINED = 64;
 export const WAIT_SECONDS = FOREGROUND_WAIT_MS / 1000;
-type WaitOutcome = "completed" | "released" | "timeout" | "steering";
+export type BackgroundReceipt = "started" | WaitNoticeOutcome;
 
 export interface Job {
 	id: string;
@@ -297,7 +298,7 @@ export class Jobs {
 		this.changed();
 	}
 
-	async wait(job: Job, signal?: AbortSignal): Promise<WaitOutcome> {
+	async wait(job: Job, signal?: AbortSignal): Promise<"completed" | WaitNoticeOutcome> {
 		const outcome = await job.foreground.wait({
 			ready: () => terminal(job),
 			subscribe: (listener) => this.subscribe(listener),
@@ -325,8 +326,17 @@ export function terminal(job: Job): boolean {
 	return job.state !== "starting" && job.state !== "running" && job.state !== "stopping";
 }
 
+export const AUTOMATIC_UPDATES_OFF = "Automatic updates are off.";
+
+export function jobTitle(job: Job): string {
+	return `${job.monitor ? "Monitor" : "Job"} ${job.id} (${job.label})`;
+}
+
 export function describe(job: Job, output = true): string {
-	const heading = `Job ${job.id} (${job.label}): ${job.state}${job.exitCode !== undefined ? `, exit ${job.exitCode}` : ""}${job.wake ? "" : "; automatic continuation off"}.`;
+	const state = terminal(job) ? job.state : `is ${job.state}`;
+	const exit = job.exitCode !== undefined ? ` (exit ${job.exitCode})` : "";
+	const updates = job.wake || job.state === "stopped" ? "" : ` ${AUTOMATIC_UPDATES_OFF}`;
+	const heading = `${jobTitle(job)} ${state}${exit}.${updates}`;
 	if (!output) return heading;
 	const tail = excerpt(job.preview);
 	return [

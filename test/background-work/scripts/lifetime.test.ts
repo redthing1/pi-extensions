@@ -225,18 +225,16 @@ test("stop settlement waits are bounded and releasable", async () => {
 	expect(job.state).toBe("stopped");
 });
 
-test("released and expired waits do not collect a later completion", async () => {
+test("skipped waits do not collect a later completion", async () => {
 	const { owner, release, start, finish } = await controlled();
 	const job = await start("pending");
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-	for (let n = 0; n < 3; n++) {
-		const waiting = owner.wait(job);
-		await vi.advanceTimersByTimeAsync(30_000);
-		expect(await waiting).toBe("timeout");
-	}
-	const released = owner.wait(job);
+	const waiting = owner.wait(job);
+	await vi.advanceTimersByTimeAsync(30_000);
+	expect(await waiting).toBe("timeout");
+	const skipped = owner.wait(job);
 	expect(release()).toBe(0);
-	expect(await released).toBe("timeout");
+	expect(await skipped).toBe("skipped");
 	finish("pending");
 	await job.done;
 	expect(job.announced).toBe(false);

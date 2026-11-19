@@ -1,7 +1,7 @@
-import type { ForegroundWaitOutcome } from "@earendil-works/pi-coding-agent";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { WorkspaceChildOperations } from "../../shared/active-workspace.ts";
 import type { ChildLaunchContribution, ChildRunIntent } from "../../shared/child-runtime.ts";
+import type { WaitNoticeOutcome } from "../../shared/foreground-wait.ts";
 import type {
 	ManagedChildOutcome,
 	ManagedChildControl,
@@ -167,8 +167,7 @@ export interface SubagentToolDetails {
 	offset?: number;
 	moreChildren?: boolean;
 	recipientLabel?: string;
-	timedOut?: boolean;
-	waitOutcome?: ForegroundWaitOutcome;
+	waitOutcome?: "ready" | WaitNoticeOutcome;
 }
 
 export interface ChildLaunchRequest {

@@ -9,7 +9,8 @@ import {
 	safeTerminalText,
 	type Component,
 } from "@earendil-works/pi-tui";
-import type { Job } from "./jobs.ts";
+import { waitNotices } from "../shared/foreground-wait.ts";
+import type { BackgroundReceipt, Job } from "./jobs.ts";
 
 type Theme = ExtensionContext["ui"]["theme"];
 const stateLabels: Record<Job["state"], string> = {
@@ -30,7 +31,7 @@ type JobView = Pick<
 export interface BackgroundDetails {
 	backgroundWork: {
 		jobs: JobView[];
-		receipt?: "started" | "released" | "timeout" | "steering";
+		receipt?: BackgroundReceipt;
 		overview?: boolean;
 		omitted?: number;
 	};
@@ -88,17 +89,15 @@ export function renderJobs(
 		const selected = selectedId === job.id;
 		const state = job.event
 			? "update"
-			: receipt
-				? receipt === "released"
-					? "wait released"
-					: receipt === "timeout"
-						? "wait limit reached"
-						: job.monitor
-							? "watching"
-							: "running in background"
-				: job.monitor && job.state === "running"
-					? "monitoring"
-					: stateLabels[job.state];
+			: receipt === "started"
+				? job.monitor
+					? "watching"
+					: "running in background"
+				: receipt
+					? (waitNotices[receipt]?.label?.toLowerCase() ?? stateLabels[job.state])
+					: job.monitor && job.state === "running"
+						? "monitoring"
+						: stateLabels[job.state];
 		const color =
 			receipt || job.event
 				? "accent"
@@ -122,14 +121,12 @@ export function renderJobs(
 				: `${theme.fg(color, glyph)} ${theme.fg("toolTitle", theme.bold(job.monitor ? "Monitor" : "Background"))}${selected ? " " : ` ${identity}${theme.fg("dim", " · ")}`}${theme.fg(color, state)}${theme.fg("dim", suffix)}`;
 			container.addChild(new Text(heading, receipt || selected ? 2 : 0, 0));
 		}
-		if (receipt && receipt !== "started")
-			container.addChild(new Text(theme.fg("dim", "still running in background"), 4, 0));
 		if (expanded) {
 			const command = theme.fg("dim", `$ ${safeTerminalLabel(job.label)}`);
 			container.addChild(new Text(command, 2, 0));
 		}
 		if (!job.wake && job.state !== "stopped")
-			container.addChild(new Text(theme.fg("dim", "automatic continuation off"), 2, 0));
+			container.addChild(new Text(theme.fg("dim", "automatic updates off"), 2, 0));
 		if (!receipt && (!overview || expanded) && (job.preview.trim() || job.fullOutputPath))
 			container.addChild(outputPreview(job.preview, expanded, theme, false, job.fullOutputPath, selected ? 4 : 2));
 		if (!receipt && (!overview || expanded) && job.diagnostic)

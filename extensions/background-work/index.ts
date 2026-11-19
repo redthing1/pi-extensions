@@ -13,7 +13,19 @@ import {
 import { Box, Container, Spacer, Text } from "@earendil-works/pi-tui";
 import { publishToolEffectAnalyzer } from "../shared/tool-effects.ts";
 import { observeActiveWorkspace } from "../shared/active-workspace.ts";
-import { describe, Jobs, terminal, textOf, WAIT_SECONDS, type Job, type ShellTool } from "./jobs.ts";
+import { waitNotices } from "../shared/foreground-wait.ts";
+import {
+	AUTOMATIC_UPDATES_OFF,
+	describe,
+	Jobs,
+	jobTitle,
+	terminal,
+	textOf,
+	WAIT_SECONDS,
+	type BackgroundReceipt,
+	type Job,
+	type ShellTool,
+} from "./jobs.ts";
 import { MAX_MONITOR_TIMEOUT, MONITOR_TIMEOUT } from "./monitor.ts";
 
 import {
@@ -32,6 +44,24 @@ type BackgroundShell = ToolDefinition<
 	BashToolDetails | BackgroundDetails | undefined,
 	Parameters<NonNullable<ShellTool["renderResult"]>>[3]["state"]
 >;
+
+function runningReceipt(job: Job, reason: BackgroundReceipt, manualPromotion = false) {
+	const notice = manualPromotion ? waitNotices.released : reason === "started" ? undefined : waitNotices[reason];
+	const state = job.state === "stopping" ? "is stopping" : "is running in the background";
+	const delivery = job.wake
+		? `You will receive ${job.monitor ? "events and the final status" : "the result"} automatically, even if you end this turn.`
+		: AUTOMATIC_UPDATES_OFF;
+	return {
+		content: [
+			{
+				type: "text" as const,
+				text: [notice?.text, `${jobTitle(job)} ${state}.`, delivery].filter(Boolean).join(" "),
+			},
+		],
+		details: { backgroundWork: { jobs: [jobView(job)], receipt: reason } },
+		structuredContent: { status: "running", jobId: job.id },
+	};
+}
 
 export default function backgroundWork(pi: ExtensionAPI): void {
 	registerBackgroundWork(pi);
@@ -219,35 +249,6 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 	}
 	pi.on("ui_interrupt", (_event, context) => mute(context));
 
-	function receipt(job: Job, reason: "started" | "promoted" | "released" | "timeout" | "steering" = "started") {
-		const introduction =
-			reason === "released" || (reason === "promoted" && job.promotion === "manual")
-				? `The user chose to continue without waiting for job ${job.id}. `
-				: reason === "timeout"
-					? `Wait ended after ${WAIT_SECONDS} seconds. `
-					: "";
-		const continuation = job.wake
-			? job.monitor
-				? "You can finish your reply. Output events and completion start a new turn when idle, or arrive between steps while busy."
-				: "Completion will be reported automatically. You can finish your reply."
-			: "Automatic completion notification is off.";
-		return {
-			content: [
-				{
-					type: "text" as const,
-					text: `${introduction}Job ${job.id} (${job.label}) is running in the background. ${continuation}`,
-				},
-			],
-			details: {
-				backgroundWork: {
-					jobs: [jobView(job)],
-					receipt: reason === "promoted" ? ("started" as const) : reason,
-				},
-			},
-			structuredContent: { status: "running", jobId: job.id },
-		};
-	}
-
 	function withBackground(shell: ShellTool) {
 		const enabled = ctx?.mode === "tui";
 		return {
@@ -271,7 +272,8 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 						...shell.parameters.properties,
 						background: Type.Optional(
 							Type.Boolean({
-								description: "Run in the background and report completion automatically",
+								description:
+									"Run in the background and receive the final result automatically when updates are enabled.",
 							}),
 						),
 					})
@@ -319,7 +321,7 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 				if (!job.wake) job.monitor?.discard();
 				try {
 					await Promise.race([job.done, job.promoted]);
-					if (job.background) return receipt(job, background ? "started" : "promoted");
+					if (job.background) return runningReceipt(job, "started", !background && job.promotion === "manual");
 					if (job.error) throw job.error;
 					return job.result!;
 				} finally {
@@ -378,7 +380,8 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 				name: "monitor",
 				label: "Monitor",
 				renderShell: "self",
-				description: `Run a watcher in the background. Each nonblank output line is an event delivered automatically; print only meaningful changes, not raw logs. Use background_status or background_stop with the returned job id. Stops after ${MONITOR_TIMEOUT} seconds by default (maximum ${MAX_MONITOR_TIMEOUT}).`,
+				description:
+					"Receive meaningful events while a command runs, such as a service becoming ready or a file changing.",
 				parameters: Type.Object({
 					command: Type.String({
 						description: "Shell command that prints one concise event per line",
@@ -387,7 +390,7 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 						Type.Number({
 							exclusiveMinimum: 0,
 							maximum: MAX_MONITOR_TIMEOUT,
-							description: "Watcher lifetime in seconds",
+							description: `Watcher lifetime in seconds. Default ${MONITOR_TIMEOUT}.`,
 						}),
 					),
 				}),
@@ -422,7 +425,7 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 					renderHeader(renderCall("status", args.id, theme), context.outputPad, theme),
 				renderResult,
 				description:
-					"Inspect a background job's current state and output without waiting. Omit id for an overview of running jobs and results awaiting delivery.",
+					"Inspect a background job’s current state and available output. Omit the ID for an overview of outstanding jobs.",
 				parameters: Type.Object({ id: Type.Optional(Type.String()) }),
 				async execute(_id, args) {
 					if (args.id) {
@@ -465,7 +468,9 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 						return renderHeader(component, context.outputPad, theme);
 					},
 					renderResult: (result, options, theme, context) => {
-						const timer = toolTimerText(context, options.isPartial);
+						const skipped =
+							isBackgroundDetails(result.details) && result.details.backgroundWork.receipt === "skipped";
+						const timer = skipped ? undefined : toolTimerText(context, options.isPartial);
 						return renderResult(
 							result,
 							options,
@@ -476,15 +481,19 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 					},
 					description:
 						action === "wait"
-							? `Wait for a background command to finish, up to ${WAIT_SECONDS} seconds. Returns its final result or a still-running status.`
-							: "Stop a background job and return its final state and output.",
+							? `Wait briefly for a background result needed for the next step. When updates are enabled, prefer automatic delivery over repeated waits. Waits share a ${WAIT_SECONDS}-second budget per run.`
+							: "Request cancellation of a background job and report its state.",
 					parameters: Type.Object({ id: Type.String() }),
 					async execute(_id, args, signal, _update, context) {
 						const owner = jobs;
 						const job = owner.get(args.id);
 						if (action === "stop") owner.stop(job);
 						const outcome = await owner.wait(job, signal);
-						if (outcome !== "completed" && !terminal(job)) return receipt(job, outcome);
+						if (outcome !== "completed" && !terminal(job)) {
+							if (action === "stop")
+								return reply(`Cancellation requested. ${jobTitle(job)} is stopping.`, [job]);
+							return { ...runningReceipt(job, outcome), terminate: outcome === "skipped" };
+						}
 						context.onResultCommitted(() => owner.collect(job));
 						return reply(describe(job), [job]);
 					},

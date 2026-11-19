@@ -1,9 +1,6 @@
 import type { AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
-import {
-	FOREGROUND_WAIT_MS,
-	type ExtensionToolContext,
-	type ForegroundWaitOutcome,
-} from "@earendil-works/pi-coding-agent";
+import { FOREGROUND_WAIT_MS, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import { type WaitNoticeOutcome, waitNotices } from "../../shared/foreground-wait.ts";
 import { errorResult, resultPage, targetSummary, toolResult } from "./results.ts";
 import type { SubagentScheduler } from "./scheduler.ts";
 import type { SubagentToolDetails } from "./types.ts";
@@ -73,7 +70,7 @@ function handoff(
 	operation: "start" | "wait" | "cancel",
 	ids: readonly string[],
 	ctx: ExtensionToolContext,
-	outcome: ForegroundWaitOutcome,
+	outcome: "ready" | WaitNoticeOutcome,
 	offset?: number,
 ): AgentToolResult<SubagentToolDetails> {
 	const targets = scheduler.targets(ids);
@@ -86,14 +83,7 @@ function handoff(
 		ready = targets;
 	const page = ready.length ? resultPage(ready, offset) : undefined;
 	const lines: string[] = [];
-	if (outcome !== "ready")
-		lines.push(
-			outcome === "released"
-				? "The user chose to continue without waiting."
-				: outcome === "steering"
-					? "Stopped waiting to receive the user's message."
-					: "Waiting allowance reached.",
-		);
+	if (outcome !== "ready") lines.push(waitNotices[outcome].text);
 	let bytes = 0;
 	for (const notice of scheduler.notices().filter((notice) => ids.includes(notice.child.id))) {
 		const delivered: typeof notice.messages = [];
@@ -125,7 +115,7 @@ function handoff(
 					: "Automatic updates are paused; results remain available.",
 		);
 	const result = toolResult(operation, targets, lines.join("\n\n") || "No new subagent handoffs.", offset);
+	if (operation === "wait" && outcome === "skipped" && !page && bytes === 0) result.terminate = true;
 	result.details.waitOutcome = outcome;
-	if (outcome === "timeout") result.details.timedOut = true;
 	return result;
 }

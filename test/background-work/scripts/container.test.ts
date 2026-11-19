@@ -294,7 +294,7 @@ containerTest.each([false, true])(
 			"Exercise worker loss inside the disposable container.",
 		);
 		if (waiting) {
-			expect(getMessageText(getToolResult(h, "background_wait"))).toContain(": failed");
+			expect(getMessageText(getToolResult(h, "background_wait"))).toMatch(/^Job 1 .* failed\./);
 		} else {
 			expect(getToolResult(h, "bash").isError).toBe(true);
 		}

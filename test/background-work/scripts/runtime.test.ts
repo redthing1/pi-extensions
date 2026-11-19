@@ -88,6 +88,50 @@ test("completion at wait dispatch is collected before the delivery boundary", as
 	expect(h.session.messages.filter((m) => m.role === "custom")).toHaveLength(0);
 });
 
+test("an exhausted wait ends polling and the job can still wake the agent", async () => {
+	const { h, finish } = await controlled();
+	const wait = () => call("background_wait", { id: "1" });
+	h.setResponses([
+		call("bash", { command: "controlled" }),
+		wait(),
+		fauxAssistantMessage(
+			[fauxToolCall("background_wait", { id: "1" }), fauxToolCall("write", { path: "batch.txt", content: "done" })],
+			{ stopReason: "toolUse" },
+		),
+		wait(),
+		wait(),
+	]);
+
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+	const running = h.session.prompt("Start the job and wait.");
+	try {
+		await vi.waitFor(() =>
+			expect(h.eventsOfType("tool_execution_start").some((event) => event.toolName === "background_wait")).toBe(
+				true,
+			),
+		);
+		await vi.advanceTimersByTimeAsync(30_000);
+		await running;
+	} finally {
+		vi.useRealTimers();
+	}
+
+	const waits = h.eventsOfType("tool_execution_end").filter((event) => event.toolName === "background_wait");
+	expect(waits.map((event) => event.result.details.backgroundWork.receipt)).toEqual(["timeout", "skipped", "skipped"]);
+	expect(existsSync(join(h.tempDir, "batch.txt"))).toBe(true);
+	expect(h.getPendingResponseCount()).toBe(1);
+	expect(h.session.isIdle).toBe(true);
+
+	h.setResponses([answer("Received the completed job.")]);
+	await finish();
+	await vi.waitFor(() => expect(h.getPendingResponseCount()).toBe(0));
+	const updates = h.session.messages.filter(
+		(message) => message.role === "custom" && message.customType === "background-result",
+	);
+	expect(updates).toHaveLength(1);
+	expect(getMessageText(updates[0])).toContain("controlled completion");
+});
+
 test("interrupting a wait leaves work alive and quiet across a new topic", async () => {
 	const { h, finish } = await controlled();
 	h.setResponses([call("bash", { command: "controlled" }), call("background_wait", { id: "1" })]);
@@ -100,7 +144,7 @@ test("interrupting a wait leaves work alive and quiet across a new topic", async
 	expect(getMessageText(getToolResult(h, "background_wait"))).toBe("Interrupted by the user.");
 	h.setResponses([call("background_status", { id: "1" }), answer("New topic.")]);
 	await h.session.prompt("Check whether the job is still running.");
-	expect(getMessageText(getToolResult(h, "background_status"))).toContain(": running");
+	expect(getMessageText(getToolResult(h, "background_status"))).toContain("is running");
 	await finish();
 	h.setResponses([call("background_wait", { id: "1" }), answer("Inspected explicitly.")]);
 	await h.session.prompt("Collect its result now.");
@@ -286,7 +330,7 @@ test("returns while running, then wakes an idle parent with the actual failure a
 	]);
 	await h.session.prompt("Start the synthetic analysis.");
 	expect(getMessageText(getToolResult(h, "bash"))).toContain(
-		"Completion will be reported automatically",
+		"You will receive the result automatically, even if you end this turn.",
 	);
 	expect(h.session.isStreaming).toBe(false);
 	writeFileSync(join(h.tempDir, "release"), "go");
@@ -342,7 +386,7 @@ test("completion waits for a blocking prompt; inspecting the finished job suppre
 	await vi.waitFor(() => expect(finished).toBe(true));
 	expect(h.session.messages.filter((m: { role: string }) => m.role === "custom")).toHaveLength(0);
 	await h.session.prompt("Inspect its result.");
-	expect(getMessageText(getToolResult(h, "background_status"))).toContain("finished, exit 0");
+	expect(getMessageText(getToolResult(h, "background_status"))).toContain("finished (exit 0)");
 	await h.session.extensionRunner.emit({
 		type: "ui_prompt_end",
 		kind: "custom",
@@ -451,6 +495,26 @@ test("stopping a running command settles it and retains useful output without a 
 	expect(h.session.messages.filter((m: { role: string }) => m.role === "custom")).toHaveLength(0);
 });
 
+test("releasing a stop wait reports pending cancellation", async () => {
+	const { h, finish } = await controlled();
+	h.setResponses([
+		call("bash", { command: "controlled" }),
+		call("background_stop", { id: "1" }),
+		answer("Cancellation pending."),
+	]);
+	const running = h.session.prompt("Start the job, then stop it.");
+	const foreground = h.session.extensionRunner.createContext().foreground;
+	try {
+		await vi.waitFor(() => expect(foreground.release()).toBe(1));
+		await running;
+		expect(getMessageText(getToolResult(h, "background_stop"))).toBe(
+			"Cancellation requested. Job 1 (controlled) is stopping.",
+		);
+	} finally {
+		await finish();
+	}
+});
+
 test("large native output stays retrievable and session shutdown removes owned output", async () => {
 	const h = await setup();
 	const command = worker(
@@ -512,7 +576,7 @@ test("changing conversation branch silences old jobs without losing explicit ins
 	await h.session.prompt("Inspect the previous job.");
 	expect(getMessageText(getToolResult(h, "background_status"))).toContain("controlled completion");
 	expect(getMessageText(getToolResult(h, "background_status"))).toContain(
-		"automatic continuation off",
+		"Automatic updates are off.",
 	);
 	expect(h.session.messages.filter((m) => m.role === "custom")).toHaveLength(0);
 });
@@ -552,7 +616,7 @@ test.each([false, true])(
 		await vi.waitFor(() => expect(h.session.messages.some((m) => m.role === "custom")).toBe(true));
 		const notice = getMessageText(h.session.messages.find((m) => m.role === "custom"));
 		expect(notice).toContain("timed out after 1 second");
-		expect(notice).toContain(": failed");
+		expect(notice).toContain("Job 1 (synthetic timeout) failed.");
 		expect(notice.length).toBeLessThan(4500);
 		const path = notice.match(/^Full output: (.+)$/m)?.[1];
 		if (storageFails) {
@@ -598,7 +662,7 @@ test("instant quiet completion is delivered once with a real successful exit", a
 	);
 	const updates = h.session.messages.filter((m: { role: string }) => m.role === "custom");
 	expect(updates).toHaveLength(1);
-	expect(getMessageText(updates[0])).toContain("finished, exit 0");
+	expect(getMessageText(updates[0])).toContain("finished (exit 0)");
 	expect(getMessageText(updates[0])).toContain("(no output)");
 });
 

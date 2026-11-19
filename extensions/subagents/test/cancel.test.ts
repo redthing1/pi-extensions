@@ -92,7 +92,7 @@ test("completed cancellation returns final results", async () => {
 		await f.scheduler.admit({ batchId: child.spec.batchId, background: true, prepared: [child] });
 		const result = await f.cancel([child.spec.id]);
 		expect(result.details).not.toHaveProperty("error");
-		expect(result.details).not.toHaveProperty("timedOut");
+		expect(result.details).toMatchObject({ waitOutcome: "ready" });
 		expect(f.scheduler.targets([child.spec.id])[0]).toMatchObject({ state: "cancelled", collected: true });
 		expect(vi.getTimerCount()).toBe(0);
 	} finally {
@@ -132,7 +132,7 @@ test("pending cancellation retains runs and concurrency until cleanup finishes",
 		const resultPromise = f.cancel(ids);
 		await vi.advanceTimersByTimeAsync(30_000);
 		const result = await resultPromise;
-		expect(result.details).toMatchObject({ timedOut: true });
+		expect(result.details).toMatchObject({ waitOutcome: "timeout" });
 		expect(result.details).not.toHaveProperty("error");
 		expect(result.content).toEqual(
 			expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining("Cancellation continues") })]),

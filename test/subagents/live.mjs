@@ -196,8 +196,8 @@ try {
 	});
 	let ended = parent().filter((e) => e.event === "tool_end");
 	assert(ended.some((e) => e.name === "subagent" && e.outcome === "released"));
-	assert(ended.some((e) => e.name === "subagent_wait" && e.outcome === "released" && e.duration < 1000));
-	log(runtime + ": Ctrl+B released foreground launch; immediate re-wait returned without blocking");
+	assert(ended.some((e) => e.name === "subagent_wait" && e.outcome === "skipped" && e.duration < 1000));
+	log(runtime + ": Ctrl+B released foreground launch and the skipped retry ended the run");
 	container.exec("touch /workspace/release");
 	await wait(
 		() =>
@@ -273,8 +273,8 @@ try {
 		(e) => e.event === "tool_end" && e.name === "subagent_wait" && e.outcome === "timeout",
 	);
 	assert(timeouts.some((e) => e.duration >= 29000 && e.duration < 33000));
-	assert(timeouts.some((e) => e.duration < 1000));
-	log(runtime + ": real 30-second deadline held; a repeated wait could not renew the allowance");
+	assert(parent().some((e) => e.event === "tool_end" && e.name === "subagent_wait" && e.outcome === "skipped"));
+	log(runtime + ": the wait reached its deadline and the skipped retry ended the run");
 	await reset();
 	const waitsBefore = parent().filter((e) => e.event === "tool_start" && e.name === "subagent_wait").length;
 	enter("RUN_ESCAPE");
@@ -293,6 +293,19 @@ try {
 	await sleep(2500);
 	assert.equal(count("start"), starts);
 	log(runtime + ": Escape muted old completion across a new topic");
+	await reset();
+	const beforeBackground = count("settled");
+	enter("RUN_BACKGROUND_REWAIT");
+	await settledAfter(beforeBackground);
+	const backgroundWaits = parent().filter((event) => event.event === "tool_end" && event.name === "background_wait");
+	assert.deepEqual(backgroundWaits.map((event) => event.outcome), ["timeout", "skipped"]);
+	assert(backgroundWaits[0].duration >= 29_000 && backgroundWaits[0].duration < 33_000);
+	assert(capture().includes("wait skipped"));
+	container.exec("touch /workspace/release");
+	await settledAfter(beforeBackground + 1);
+	assert(capture().includes("JOB_COMPLETION_RECEIVED"));
+	assert.equal(parent().filter((event) => event.event === "request" && event.text.includes("REMOTE_JOB_OK 10001")).length, 1);
+	log(runtime + ": a skipped background wait ended polling and remote completion woke the agent once");
 	fs.writeFileSync(join(base, "screen.txt"), capture());
 	assert.equal(fs.readFileSync(join(base, "workspace/host-only.txt"), "utf8"), "Host decoy must stay unchanged\n");
 } finally {

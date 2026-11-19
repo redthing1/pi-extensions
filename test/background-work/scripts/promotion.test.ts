@@ -156,7 +156,7 @@ test("promotion preserves the process, native prefix, output on both sides, and 
 		jobId: "1",
 	});
 	expect(receipt.structuredContent.exit_code).toBeUndefined();
-	expect(getMessageText(receipt)).toContain("The user chose to continue without waiting for job");
+	expect(getMessageText(receipt)).toContain("The user chose to continue without waiting.");
 	expect(owner.promote()).toBe(0);
 	writeFileSync(join(h.tempDir, "release"), "go");
 	await vi.waitFor(() =>
@@ -190,11 +190,11 @@ test.each([false, true])("releasing a wait informs the model and preserves the j
 	await run;
 	const result = getToolResult(h, "background_wait");
 	expect(result.isError).toBeFalsy();
-	expect(getMessageText(result)).toContain("The user chose to continue without waiting for job 1.");
+	expect(getMessageText(result)).toContain("The user chose to continue without waiting.");
 	expect(getMessageText(result)).toContain(
-		muted ? "Automatic completion notification is off" : "Completion will be reported automatically",
+		muted ? "Automatic updates are off." : "You will receive the result automatically",
 	);
-	if (muted) expect(getMessageText(result)).not.toContain("will be reported automatically");
+	if (muted) expect(getMessageText(result)).not.toContain("You will receive the result automatically");
 	expect(() => process.kill(pid, 0)).not.toThrow();
 	expect(owner.promote()).toBe(0);
 	expect(launches()).toBe(1);

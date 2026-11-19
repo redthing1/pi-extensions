@@ -138,7 +138,9 @@ test("a live event wakes an idle agent; completion does not replay the event", a
 	const { h } = fixture;
 	h.setResponses([call("monitor", { command: "synthetic watcher" }), answer("Watching."), answer("Received event.")]);
 	await h.session.prompt("Watch the synthetic source.");
-	expect(getMessageText(getToolResult(h, "monitor"))).toContain("Output events");
+	expect(getMessageText(getToolResult(h, "monitor"))).toContain(
+		"You will receive events and the final status automatically, even if you end this turn.",
+	);
 	expect(fixture.timeout).toBe(300);
 	const nested = h.eventsOfType("tool_execution_start").find((e) => e.toolName === "bash");
 	expect(nested?.parentToolCallId).toBeTruthy();

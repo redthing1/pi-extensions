@@ -65,10 +65,15 @@ test.each([24, 60, 100])("completion keeps a bounded tail and expands retained d
 	expect(expanded).toContain("output:synthetic-7");
 });
 
-test.each(["released", "timeout"] as const)("%s receipt is distinct from launch and completion", (receipt) => {
+test.each([
+	["released", "wait released"],
+	["timeout", "wait limit reached"],
+	["skipped", "wait skipped"],
+	["steering", "wait ended for incoming input"],
+] as const)("%s receipt is distinct from launch and completion", (receipt, label) => {
 	const text = render({ backgroundWork: { jobs: [{ ...view, state: "running", wake: false }], receipt } });
-	expect(text).toContain(receipt === "released" ? "wait released" : "wait limit reached");
-	expect(text).toContain("automatic continuation off");
+	expect(text).toContain(label);
+	expect(text).toContain("automatic updates off");
 	expect(text).not.toContain("Started");
 	expect(text).not.toContain("completed");
 });
@@ -76,7 +81,7 @@ test.each(["released", "timeout"] as const)("%s receipt is distinct from launch 
 test("failures and muted jobs retain their distinct state", async () => {
 	const text = await render({ backgroundWork: { jobs: [{ ...view, state: "failed", exitCode: 7, wake: false }] } });
 	expect(text).toContain("Background #7 · failed · exit 7");
-	expect(text).toContain("automatic continuation off");
+	expect(text).toContain("automatic updates off");
 });
 
 test("failed jobs keep output neutral and emphasize only the outcome and diagnostic", () => {

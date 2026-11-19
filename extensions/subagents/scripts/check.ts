@@ -582,16 +582,14 @@ async function checkBoundedWaiting(): Promise<void> {
 		const first = await invoke({ ids: [ids[0]] });
 		assert.equal((first.details as SubagentToolDetails).waitOutcome, "ready");
 		const expired = (await invoke({ ids: ids.slice(1), timeoutSeconds: 1 })) as AgentToolResult<SubagentToolDetails>;
-		assert.equal(expired.details?.timedOut, true);
+		assert.equal(expired.details?.waitOutcome, "timeout");
 		assert.equal(expired.details?.error, undefined);
-		assert(
-			expired.content.some((entry) => entry.type === "text" && entry.text.includes("Waiting allowance reached")),
-		);
+		assert(expired.content.some((entry) => entry.type === "text" && entry.text.includes("Wait limit reached")));
 		assert(!expired.content.some((entry) => entry.type === "text" && entry.text.includes("completed child-0")));
 		assert(scheduler.runs().every((child) => !child.collected));
 		assert.equal(scheduler.notices().filter((notice) => notice.completion).length, 0);
 		for (const expanded of [false, true]) {
-			assert(renderText(renderSubagentResult(expired, expanded, plainTheme)).includes("Wait ended"));
+			assert(renderText(renderSubagentResult(expired, expanded, plainTheme)).includes("Wait limit reached"));
 		}
 		const interrupted = scheduler.wait(ids, controller.signal, undefined, 10_000);
 		controller.abort();
@@ -599,7 +597,7 @@ async function checkBoundedWaiting(): Promise<void> {
 		assert.equal(getEventListeners(controller.signal, "abort").length, 0);
 		assert.equal(scheduler.targets([ids[1]])[0].state, "running");
 		const ready = await invoke({ ids: [ids[0]] });
-		assert.equal((ready.details as SubagentToolDetails).timedOut, undefined);
+		assert.equal((ready.details as SubagentToolDetails).waitOutcome, "ready");
 		assert.equal(scheduler.runs({ ids: [ids[0]] })[0].collected, true);
 		const cancelController = new AbortController();
 		const cancel = tools
@@ -613,7 +611,7 @@ async function checkBoundedWaiting(): Promise<void> {
 		release();
 		const result = await bounded;
 		assert.equal((result.details as SubagentToolDetails).error, undefined);
-		assert.equal((result.details as SubagentToolDetails).timedOut, undefined);
+		assert.equal((result.details as SubagentToolDetails).waitOutcome, "ready");
 		await scheduler.wait(ids.slice(1));
 		await invoke({ ids: ids.slice(1) });
 		assert.equal(scheduler.runs().length, 0);
@@ -2012,7 +2010,6 @@ function checkContextualRendering(): void {
 		toolCalls: [fixtureToolCall("active", "bash", "waiting", "running")],
 	};
 	const pending = renderedResult("cancel", [pendingChild], formatList([pendingChild]));
-	pending.details.timedOut = true;
 	pending.details.waitOutcome = "timeout";
 	for (const expanded of [false, true]) {
 		const rendered = renderText(renderSubagentResult(pending, expanded, plainTheme));

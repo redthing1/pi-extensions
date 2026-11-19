@@ -184,7 +184,16 @@ test("Ctrl+B releases parallel joins and another wait cannot undo that choice", 
 		expect(f.foreground.release()).toBe(2);
 		expect((await first).result.details).toMatchObject({ waitOutcome: "released" });
 		expect((await second).result.details).toMatchObject({ waitOutcome: "released" });
-		expect((await f.invoke(ids)).result.details).toMatchObject({ waitOutcome: "released" });
+		expect((await f.invoke(ids)).result).toMatchObject({ terminate: true, details: { waitOutcome: "skipped" } });
+		const finding = f.invoke([ids[0]]);
+		f.requests.get(ids[0])!.onMessage!("The result changed while the wait was settling.");
+		const { result, commit } = await finding;
+		expect(result.terminate).toBeUndefined();
+		expect(result.content[0]).toMatchObject({
+			type: "text",
+			text: expect.stringContaining("The result changed while the wait was settling."),
+		});
+		commit();
 		expect(f.scheduler.targets(ids).every((child) => child.state === "running")).toBe(true);
 	} finally {
 		await f.scheduler.shutdown();
@@ -201,8 +210,8 @@ test("progress does not renew the shared waiting allowance", async () => {
 			await vi.advanceTimersByTimeAsync(10_000);
 			f.scheduler.markNotified(id, false, []);
 		}
-		expect((await waiting).result.details).toMatchObject({ timedOut: true });
-		expect((await f.invoke([id])).result.details).toMatchObject({ timedOut: true });
+		expect((await waiting).result.details).toMatchObject({ waitOutcome: "timeout" });
+		expect((await f.invoke([id])).result).toMatchObject({ terminate: true, details: { waitOutcome: "skipped" } });
 		expect(vi.getTimerCount()).toBe(0);
 	} finally {
 		await f.scheduler.shutdown();

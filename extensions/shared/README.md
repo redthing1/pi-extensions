@@ -6,6 +6,7 @@ Libraries imported by the extensions. This directory has no extension entry poin
 | --- | --- |
 | `active-workspace.ts` | Workspace identity, file operations, and child attachment. |
 | `child-runtime.ts` | Policy, tool, and provider contributions to child launches. |
+| `foreground-wait.ts` | Wait outcome messages and terminal labels. |
 | `managed-child.ts` | Child-process lifecycle and cleanup. |
 | `tool-effects.ts` | Tool capabilities, path effects, and analyzer discovery. |
 | `serving-telemetry.ts` | Inference progress and status formatting. |
