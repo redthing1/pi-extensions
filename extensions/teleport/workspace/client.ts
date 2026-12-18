@@ -2,6 +2,9 @@ import { isRecord } from "../transport/protocol.ts";
 import type { WorkerClient } from "../transport/worker-client.ts";
 import type { IsolatedWorkspaceRequest, IsolatedWorkspaceLayout } from "../../shared/active-workspace.ts";
 
+const MAX_CONTEXT_FILE_BYTES = 256 * 1024;
+export const MAX_CONTEXT_BYTES = 1024 * 1024;
+
 export interface WorkspaceEntry {
 	name: string;
 	kind: "file" | "directory" | "symlink" | "other";
@@ -77,14 +80,20 @@ export class WorkspaceClient {
 				!isRecord(file) ||
 				!isRemotePath(file.path) ||
 				typeof file.content !== "string" ||
-				Buffer.byteLength(file.content) > 256 * 1024
+				Buffer.byteLength(file.content) > MAX_CONTEXT_FILE_BYTES
 			) {
 				throw new Error("Worker context file is malformed");
 			}
 			bytes += Buffer.byteLength(file.content);
-			if (bytes > 1024 * 1024) throw new Error("Worker context exceeds its size limit");
+			if (bytes > MAX_CONTEXT_BYTES) throw new Error("Worker context exceeds its size limit");
 			return { path: file.path, content: file.content };
 		});
+	}
+
+	async readAppendSystem(): Promise<string> {
+		const { payload } = await this.worker.request("append_system", {}).promise;
+		if (payload.length > MAX_CONTEXT_FILE_BYTES) throw new Error("Worker project addendum exceeds its size limit");
+		return new TextDecoder("utf-8", { fatal: true }).decode(payload);
 	}
 
 	async skills(): Promise<WorkspaceSkillDocument[]> {

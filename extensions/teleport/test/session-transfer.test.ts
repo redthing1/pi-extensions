@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 import {
 	type AgentSessionRuntime,
 	type CreateAgentSessionRuntimeFactory,
@@ -21,11 +21,13 @@ import type { WorkspaceClient } from "../workspace/client.ts";
 const cleanups: Array<() => Promise<void>> = [];
 const closed = new Set<TeleportConnection>();
 const opened = new Set<TeleportConnection>();
+const readAppendSystem = vi.fn<() => Promise<string>>();
 
 beforeEach(() => {
 	initTheme("dark", false);
 	closed.clear();
 	opened.clear();
+	readAppendSystem.mockReset().mockResolvedValue("Remote addendum");
 	vi.spyOn(TeleportConnection.prototype, "start").mockImplementation(async function (this: TeleportConnection) {
 		opened.add(this);
 	});
@@ -46,6 +48,7 @@ beforeEach(() => {
 	});
 	vi.spyOn(TeleportConnection.prototype, "workspace", "get").mockReturnValue({
 		context: async () => [{ path: "/workspace/project/AGENTS.md", content: "Remote project instructions" }],
+		readAppendSystem,
 		skills: async () => [],
 		prompts: async () => [],
 	} as unknown as WorkspaceClient);
@@ -60,7 +63,7 @@ afterEach(async () => {
 	}
 });
 
-async function createRuntime(clientZdr: boolean, target: string | null = "fixture:/workspace/project") {
+async function createRuntime(clientZdr: boolean, target: string | null = "fixture:/workspace/project", appendSystem = false) {
 	const root = mkdtempSync(join(tmpdir(), "pi-session-transfer-"));
 	const cwd = join(root, "client");
 	const agentDir = join(root, "agent");
@@ -75,13 +78,17 @@ async function createRuntime(clientZdr: boolean, target: string | null = "fixtur
 		}
 	});
 	const model = faux.getModel();
+	const flags = new Map<string, string | boolean>();
+	if (target) flags.set("teleport", target);
+	if (appendSystem) flags.set("teleport-append-system", true);
 	const create: CreateAgentSessionRuntimeFactory = async ({ cwd, sessionManager, sessionStartEvent }) => {
 		const services = await createAgentSessionServices({
 			cwd,
 			agentDir,
 			settingsManager: SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false } }),
-			extensionFlagValues: target ? new Map([["teleport", target]]) : undefined,
+			extensionFlagValues: flags,
 			resourceLoaderOptions: {
+				appendSystemPrompt: ["Client addendum"],
 				noSkills: true,
 				noPromptTemplates: true,
 				noThemes: true,
@@ -138,6 +145,49 @@ async function createRuntime(clientZdr: boolean, target: string | null = "fixtur
 		});
 	return { runtime, faux, root, failures };
 }
+
+test.each([false, true])("includes only the opted-in project addendum in model requests (enabled=%s)", async (enabled) => {
+	const { runtime, faux, failures } = await createRuntime(true, undefined, enabled);
+	let prompt = "";
+	faux.setResponses([(context) => {
+		prompt = getCurrentSystemPrompt(context.messages);
+		return fauxAssistantMessage("Ready");
+	}]);
+	await runtime.session.prompt("Check the project");
+	expect(failures).toEqual([]);
+	expect(prompt).toContain("Remote project instructions");
+	expect(prompt).not.toContain("Client addendum");
+	expect(readAppendSystem).toHaveBeenCalledTimes(enabled ? 1 : 0);
+	expect(prompt.match(/<addendum>/g) ?? []).toHaveLength(enabled ? 1 : 0);
+	if (enabled) {
+		expect(prompt).toContain("<addendum>\nRemote addendum\n</addendum>");
+		expect(prompt.indexOf("<addendum>")).toBeLessThan(prompt.indexOf("<project_context>"));
+	}
+});
+
+test("idle context uses the current addendum across reloads and reconnects", async () => {
+	const { runtime, failures } = await createRuntime(true, undefined, true);
+	const runner = runtime.session.extensionRunner;
+	const prompt = async () => {
+		const [system] = await runner.emitContext([{ role: "system", content: "Previous prompt", timestamp: 0 }]);
+		if (system?.role !== "system") throw new Error("Missing system prompt");
+		return system.content;
+	};
+	expect(await prompt()).toContain("Remote addendum");
+	readAppendSystem.mockResolvedValue("Revised addendum");
+	await runner.emitResourcesDiscover(runtime.session.sessionManager.getCwd(), "reload");
+	expect(await prompt()).toContain("Revised addendum");
+	const command = runner.getCommand("teleport")!;
+	readAppendSystem.mockResolvedValue("Restored addendum");
+	await command.handler("disconnect", runner.createCommandContext());
+	expect(await prompt()).not.toContain("<addendum>");
+	await command.handler("reconnect", runner.createCommandContext());
+	expect(await prompt()).toContain("Restored addendum");
+	readAppendSystem.mockResolvedValue("");
+	await runner.emitResourcesDiscover(runtime.session.sessionManager.getCwd(), "reload");
+	expect(await prompt()).not.toContain("<addendum>");
+	expect(failures).toEqual([]);
+});
 
 test.each([
 	[true, false],

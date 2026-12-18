@@ -3,11 +3,12 @@ import { assertMatchingMarker, type TeleportMarker } from "./session-marker.ts";
 import { teleportStartupPath, type parseTeleportTarget } from "./target.ts";
 import { TeleportConnection } from "./transport/connection.ts";
 import type { RemoteScratch } from "./transport/scratch.ts";
-import type {
-	WorkspaceClient,
-	WorkspaceContextFile,
-	WorkspacePromptDocument,
-	WorkspaceSkillDocument,
+import {
+	MAX_CONTEXT_BYTES,
+	type WorkspaceClient,
+	type WorkspaceContextFile,
+	type WorkspacePromptDocument,
+	type WorkspaceSkillDocument,
 } from "./workspace/client.ts";
 import { createChildWorkspaceOperations } from "./workspace/child.ts";
 import { createWorkspaceProvider, type TeleportWorkspaceProvider } from "./workspace/provider.ts";
@@ -16,6 +17,7 @@ const RESOURCE_DISCOVERY_TIMEOUT_MS = 15_000;
 
 export interface WorkspaceResources {
 	contextFiles: WorkspaceContextFile[];
+	appendSystemPrompt: string;
 	skillDocuments: WorkspaceSkillDocument[];
 	promptDocuments: WorkspacePromptDocument[];
 }
@@ -35,7 +37,12 @@ export type TeleportState =
 	| { phase: "disconnecting"; reason?: string }
 	| { phase: "closed" };
 
-interface ControllerOptions {
+interface ResourceOptions {
+	appendSystem?: boolean;
+	warn?(message: string): void;
+}
+
+interface ControllerOptions extends ResourceOptions {
 	target: ReturnType<typeof parseTeleportTarget>;
 	marker?: TeleportMarker;
 	borrowedSocketPath?: string;
@@ -82,6 +89,19 @@ export class TeleportController {
 
 	get resources(): WorkspaceResources {
 		return this.candidate?.resources ?? emptyWorkspaceResources();
+	}
+
+	async reloadResources(): Promise<void> {
+		const workspace = this.workspace;
+		if (!workspace) return;
+		try {
+			const resources = await loadWorkspaceResources(workspace.client, this.options);
+			if (this.workspace === workspace) workspace.resources = resources;
+		} catch (error) {
+			if (this.workspace !== workspace) return;
+			workspace.resources = emptyWorkspaceResources();
+			throw error;
+		}
 	}
 
 	get cleanup(): string | undefined {
@@ -133,7 +153,7 @@ export class TeleportController {
 			};
 			if (this.marker) assertMatchingMarker(this.marker, marker);
 			const client = connection.workspace;
-			const resources = await loadWorkspaceResources(client);
+			const resources = await loadWorkspaceResources(client, this.options);
 			assertOwner();
 			const provider = createWorkspaceProvider({
 				client,
@@ -231,21 +251,30 @@ export class TeleportController {
 }
 
 export function emptyWorkspaceResources(): WorkspaceResources {
-	return { contextFiles: [], skillDocuments: [], promptDocuments: [] };
+	return { contextFiles: [], appendSystemPrompt: "", skillDocuments: [], promptDocuments: [] };
 }
 
 export async function loadWorkspaceResources(
-	client: Pick<WorkspaceClient, "context" | "skills" | "prompts">,
+	client: Pick<WorkspaceClient, "context" | "skills" | "prompts" | "readAppendSystem">,
+	options: ResourceOptions = {},
 ): Promise<WorkspaceResources> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
-		const [contextFiles, skillDocuments, promptDocuments] = await Promise.race([
-			Promise.all([client.context(), client.skills(), client.prompts()]),
+		const [contextFiles, skillDocuments, promptDocuments, append] = await Promise.race([
+			Promise.all([
+				client.context(),
+				client.skills(),
+				client.prompts(),
+				options.appendSystem ? client.readAppendSystem().catch(() => undefined) : "",
+			]),
 			new Promise<never>((_resolve, reject) => {
 				timer = setTimeout(() => reject(new Error("Teleport resource discovery timed out")), RESOURCE_DISCOVERY_TIMEOUT_MS);
 			}),
 		]);
-		return { contextFiles, skillDocuments, promptDocuments };
+		const contextBytes = append ? contextFiles.reduce((sum, file) => sum + Buffer.byteLength(file.content), 0) : 0;
+		const invalid = append === undefined || contextBytes + Buffer.byteLength(append) > MAX_CONTEXT_BYTES;
+		if (invalid) options.warn?.("Teleport skipped an unreadable, invalid or oversized .pi/APPEND_SYSTEM.md");
+		return { contextFiles, appendSystemPrompt: invalid ? "" : append, skillDocuments, promptDocuments };
 	} finally {
 		clearTimeout(timer);
 	}

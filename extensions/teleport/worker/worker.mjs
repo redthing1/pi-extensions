@@ -116,6 +116,9 @@ async function handleRequest(frame) {
 			return;
 		}
 		switch (op) {
+			case "append_system":
+				writeFrame(FRAME.result, { id, result: {} }, await resources.readAppendSystem());
+				return;
 			case "ping":
 				writeFrame(FRAME.result, { id, result: { cwd, pid: process.pid } });
 				return;

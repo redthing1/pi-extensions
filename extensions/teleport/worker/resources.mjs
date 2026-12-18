@@ -1,4 +1,5 @@
-import { readFile, readdir, realpath, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, readFile, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 const MAX_SKILL_FILE_BYTES = 256 * 1024;
@@ -9,8 +10,38 @@ const MAX_SKILL_DEPTH = 32;
 const MAX_PROMPT_FILE_BYTES = 256 * 1024;
 const MAX_PROMPT_TOTAL_BYTES = 4 * 1024 * 1024;
 const MAX_PROMPT_FILES = 256;
+const MAX_CONTEXT_FILE_BYTES = 256 * 1024;
 
 export function createResourceOperations({ cwd, gitRoot }) {
+	async function readAppendSystem() {
+		const directory = join(cwd, ".pi");
+		const path = join(directory, "APPEND_SYSTEM.md");
+		try {
+			if (!(await lstat(directory)).isDirectory() || !(await lstat(path)).isFile())
+				throw new Error("Project addendum must be a regular file in .pi");
+			const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+			try {
+				const info = await file.stat();
+				if (!info.isFile() || info.size > MAX_CONTEXT_FILE_BYTES || (await realpath(path)) !== path)
+					throw new Error("Invalid project addendum");
+				const data = Buffer.alloc(info.size + 1);
+				let offset = 0;
+				while (offset < data.length) {
+					const { bytesRead } = await file.read(data, offset, data.length - offset, offset);
+					if (!bytesRead) break;
+					offset += bytesRead;
+				}
+				if (offset !== info.size) throw new Error("Project addendum changed during read");
+				return data.subarray(0, offset);
+			} finally {
+				await file.close();
+			}
+		} catch (error) {
+			if (error?.code === "ENOENT") return Buffer.alloc(0);
+			throw error;
+		}
+	}
+
 	async function discoverContextFiles() {
 		const globalDirectory = join(homedir(), ".pi", "agent");
 		const global = await discoverContextFile(globalDirectory);
@@ -42,11 +73,11 @@ export function createResourceOperations({ cwd, gitRoot }) {
 			try {
 				const metadata = await stat(path);
 				if (!metadata.isFile()) continue;
-				if (metadata.size > 256 * 1024) {
+				if (metadata.size > MAX_CONTEXT_FILE_BYTES) {
 					throw Object.assign(new Error(`context file exceeds 256KB limit: ${path}`), { code: "LIMIT_EXCEEDED" });
 				}
 				const content = await readFile(path, "utf8");
-				if (Buffer.byteLength(content) > 256 * 1024)
+				if (Buffer.byteLength(content) > MAX_CONTEXT_FILE_BYTES)
 					throw Object.assign(new Error("context file exceeds 256KB limit"), { code: "LIMIT_EXCEEDED" });
 				return { path, content };
 			} catch (error) {
@@ -211,5 +242,10 @@ export function createResourceOperations({ cwd, gitRoot }) {
 		}
 		return documents;
 	}
-	return { context: discoverContextFiles, skills: discoverSkillDocuments, prompts: discoverPromptDocuments };
+	return {
+		context: discoverContextFiles,
+		skills: discoverSkillDocuments,
+		prompts: discoverPromptDocuments,
+		readAppendSystem,
+	};
 }

@@ -15,7 +15,7 @@ import {
 import { createActiveWorkspacePublisher } from "../shared/active-workspace.ts";
 import { createRemoteAutocompleteProvider } from "./autocomplete.ts";
 import { registerTeleportCommand } from "./command.ts";
-import { TeleportController, loadWorkspaceResources, emptyWorkspaceResources } from "./controller.ts";
+import { TeleportController, emptyWorkspaceResources } from "./controller.ts";
 import { teleportCustomPrompt } from "./prompt.ts";
 import {
 	assertMatchingMarker,
@@ -51,10 +51,20 @@ export default function teleportExtension(pi: ExtensionAPI): void {
 	let resourceRefresh = Promise.resolve();
 
 	pi.registerFlag("teleport", { description: "Use a remote workspace through SSH: host[:path]", type: "string" });
+	pi.registerFlag("teleport-append-system", {
+		description: "Include the remote working directory's .pi/APPEND_SYSTEM.md in the system prompt",
+		type: "boolean",
+	});
 	registerTeleportCommand(pi, () => controller);
 	pi.on("project_trust", () => ({ trusted: teleportRequested ? "no" : "undecided" }));
-	if (teleportRequested && parseArgs(cliArgs).fileArgs.length > 0) {
-		pi.reportStartupError("Teleport does not support @file arguments because they read from the local filesystem");
+	if (teleportRequested) {
+		const { fileArgs, unknownFlags } = parseArgs(cliArgs);
+		if (fileArgs.length > 0) {
+			pi.reportStartupError("Teleport does not support @file arguments because they read from the local filesystem");
+		}
+		if (typeof unknownFlags.get("teleport-append-system") === "string") {
+			pi.reportStartupError("--teleport-append-system takes no value");
+		}
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
@@ -97,6 +107,8 @@ export default function teleportExtension(pi: ExtensionAPI): void {
 			const current = new TeleportController({
 				target,
 				marker,
+				appendSystem: pi.getFlag("teleport-append-system") === true,
+				warn: (message) => report(message, "warning"),
 				...(handoff ? { borrowedSocketPath: handoff.socketPath } : {}),
 				extensionPath: EXTENSION_PATH,
 				async prepare(workspace) {
@@ -194,17 +206,14 @@ export default function teleportExtension(pi: ExtensionAPI): void {
 	pi.on("resources_discover", async (event, ctx) => {
 		if (!bound) return;
 		const current = controller;
-		const workspace = current?.workspace;
-		if (event.reason === "reload" && workspace) {
+		if (event.reason === "reload" && current) {
 			try {
-				const resources = await loadWorkspaceResources(workspace.client);
-				if (controller === current && current?.workspace === workspace) workspace.resources = resources;
+				await current.reloadResources();
 			} catch (error) {
-				workspace.resources = emptyWorkspaceResources();
 				ctx.ui.notify(safeTerminalText(`Teleport resource reload failed: ${String(error)}`), "error");
 			}
 		}
-		const resources = current?.resources ?? emptyWorkspaceResources();
+		const resources = controller?.resources ?? emptyWorkspaceResources();
 		return { replaceSkills: resources.skillDocuments, replacePrompts: resources.promptDocuments };
 	});
 
@@ -223,7 +232,7 @@ export default function teleportExtension(pi: ExtensionAPI): void {
 				? customPrompt
 				: `${customPrompt}\nTeleport is disconnected. Remote workspace tools are unavailable. The user can restore access with /teleport reconnect.`,
 			forceSystemPrompt: undefined,
-			appendSystemPrompt: "",
+			appendSystemPrompt: workspace?.resources.appendSystemPrompt ?? "",
 			cwd: current?.marker?.cwd ?? "/",
 			contextFiles: workspace?.resources.contextFiles ?? [],
 			skills: workspace ? (options.skills ?? []) : [],

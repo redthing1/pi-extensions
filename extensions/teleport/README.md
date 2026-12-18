@@ -10,6 +10,8 @@ pi --teleport host:/path/to/project
 ```
 
 The target is `host[:path]`. Omit the path to use the remote login directory.
+Add `--teleport-append-system` to load the remote project's `.pi/APPEND_SYSTEM.md`.
+
 OpenSSH uses your local authentication setup; the endpoint needs Node.js or Bun.
 Teleport supplies its worker from this checkout.
 
