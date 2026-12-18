@@ -25,6 +25,7 @@ import { resolveWorkspacePath, type WorkspaceLocation } from "./workspace/path.t
 import type { RemoteOutputs } from "./outputs.ts";
 
 const CONTROL_PLANE_TOOLS = new Set([
+	"checkpoint",
 	"create_goal",
 	"get_goal",
 	"intercom_list",
@@ -36,6 +37,7 @@ const CONTROL_PLANE_TOOLS = new Set([
 	"update_goal",
 	"web_fetch",
 	"web_search",
+	"yield_turn",
 ]);
 
 export const WORKSPACE_TOOL_NAMES = new Set(["bash", "edit", "find", "grep", "ls", "read", "write"]);

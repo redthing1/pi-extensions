@@ -1,8 +1,20 @@
-# Goal
+# Goal and Persist
 
-Keep Pi working toward one explicit goal, with an optional token budget.
+## Persist
 
-## Usage
+Use `/persist on` in the terminal to follow requests through on this branch.
+Pi checks a proposed finish before stopping. Even a short answer can cost
+one extra model request. While waiting for a job or child, Pi stays idle
+until the result arrives.
+
+`/persist` toggles progress and the next step above the editor. Ctrl+O shows
+checkpoints and handoffs. F8 pauses or resumes continuation. Use the usual
+interrupt to stop running work. `/persist off` disables Persist for the branch.
+
+## Goal
+
+An unfinished goal takes precedence over Persist. Set one explicit objective
+with an optional token budget.
 
 ```text
 /goal Implement the new command --budget 80k

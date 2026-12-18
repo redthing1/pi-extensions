@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { registerProducer } from "../../shared/continuation.ts";
 import type { SubagentScheduler } from "./scheduler.ts";
 import { renderSubagentUpdates } from "./render.ts";
 import type { SubagentUpdate } from "./types.ts";
@@ -12,6 +13,13 @@ export function registerBackgroundRuns(pi: ExtensionAPI, scheduler: SubagentSche
 	let scheduled = false;
 	let status: string | undefined;
 	let generation = 0;
+	const delivery = registerProducer(pi, "child", (id) => {
+		if (closed) return false;
+		const child = scheduler.runs().find((run) => run.id === id);
+		if (!child) return false;
+		if (child.finishedAt === undefined) return scheduler.canNotify([id]);
+		return scheduler.notices(true).some((notice) => notice.child.id === id && notice.completion);
+	});
 
 	function prepare() {
 		const delivered: Array<{
@@ -59,7 +67,10 @@ export function registerBackgroundRuns(pi: ExtensionAPI, scheduler: SubagentSche
 			},
 			commit() {
 				if (current !== generation) return;
-				for (const notice of delivered) scheduler.markNotified(notice.id, notice.completion, notice.messages);
+				for (const notice of delivered) {
+					scheduler.markNotified(notice.id, notice.completion, notice.messages);
+					if (notice.completion) delivery.received(notice.id);
+				}
 			},
 		};
 	}
@@ -100,6 +111,7 @@ export function registerBackgroundRuns(pi: ExtensionAPI, scheduler: SubagentSche
 	function mute() {
 		generation++;
 		scheduler.mute();
+		delivery.muted();
 	}
 
 	const unsubscribe = scheduler.subscribe(schedule);

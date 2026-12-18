@@ -4,7 +4,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { initTheme, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import background from "../../../extensions/background-work/index.ts";
-import goal from "../../../extensions/goal/index.ts";
+import continuation from "../../../extensions/continuation/index.ts";
 import { registerBackgroundRuns } from "../../../extensions/subagents/src/background.ts";
 import { SubagentScheduler } from "../../../extensions/subagents/src/scheduler.ts";
 import type { ChildView } from "../../../extensions/subagents/src/types.ts";
@@ -60,7 +60,8 @@ async function setup(other: (pi: ExtensionAPI) => void, reversed: boolean) {
 test.each([false, true])(
 	"Goal continuation and job completion settle without duplicate turns (reversed=%s)",
 	async (reversed) => {
-		const { h, finish } = await setup(goal, reversed);
+		const { h, finish } = await setup(continuation, reversed);
+		await h.session.prompt("/persist on");
 		h.setResponses([
 			call("create_goal", { objective: "Complete the synthetic shell task" }),
 			call("bash", { command: "synthetic", background: true }),
@@ -130,4 +131,103 @@ test.each([false, true])("Subagent notices and shell completion each arrive once
 	expect(custom.filter((m) => m.customType === "subagent-update")).toHaveLength(1);
 	expect(notified).toHaveBeenCalledTimes(1);
 	expect(h.eventsOfType("agent_start")).toHaveLength(1);
+});
+
+test.each([false, true])("Persist waits for a real job and reviews its answer once (reversed=%s)", async (reversed) => {
+	const { h, finish } = await setup(continuation, reversed);
+	await h.session.prompt("/persist on");
+	h.setResponses([
+		call("bash", { command: "synthetic", background: true }),
+		call("yield_turn", { reason: "waiting", job: "1", next: "Check the result" }),
+		answer("Result verified."),
+		call("yield_turn", { reason: "done" }),
+	]);
+	await h.session.prompt("Run the synthetic job and tell me the result.");
+	expect(h.faux.state.callCount).toBe(2);
+	expect(h.session.isIdle).toBe(true);
+	await finish();
+	await vi.waitFor(() => {
+		expect(h.getPendingResponseCount()).toBe(0);
+		expect(h.session.isIdle).toBe(true);
+	});
+	const custom = h.session.messages.filter((m) => m.role === "custom").map((m) => m.customType);
+	expect(custom).toEqual(["persist.mode", "background-result", "persist.review"]);
+	expect(h.eventsOfType("agent_settled")).toHaveLength(2);
+});
+
+test.each([false, true])("a job delivered while closing wins over the proposal (reversed=%s)", async (reversed) => {
+	const { h, finish } = await setup(continuation, reversed);
+	await h.session.prompt("/persist on");
+	h.setResponses([
+		call("bash", { command: "synthetic", background: true }),
+		async () => {
+			await finish();
+			return call("yield_turn", { reason: "done" });
+		},
+		answer("Result verified."),
+		call("yield_turn", { reason: "done" }),
+	]);
+	await h.session.prompt("Run the synthetic job.");
+	expect(h.getPendingResponseCount()).toBe(0);
+	const custom = h.session.messages.filter((m) => m.role === "custom").map((m) => m.customType);
+	expect(custom).toEqual(["persist.mode", "background-result", "persist.review"]);
+	expect(h.eventsOfType("agent_settled")).toHaveLength(1);
+});
+
+test("a matching child completion resumes Persist once through the existing notice path", async () => {
+	const scheduler = new SubagentScheduler(1);
+	const child: ChildView = {
+		kind: "child",
+		id: "sample",
+		batchId: "batch",
+		index: 0,
+		label: "Sample",
+		task: "Check the result",
+		state: "running",
+		cwd: "/synthetic",
+		provider: "faux",
+		model: "faux",
+		modelSource: "inherited",
+		tools: [],
+		capabilities: [],
+		createdAt: 1,
+	};
+	let publish!: () => void;
+	let ready = false;
+	vi.spyOn(scheduler, "subscribe").mockImplementation((listener) => {
+		publish = listener;
+		return () => {};
+	});
+	vi.spyOn(scheduler, "runs").mockReturnValue([child]);
+	vi.spyOn(scheduler, "canNotify").mockReturnValue(true);
+	vi.spyOn(scheduler, "notices").mockImplementation(() => (ready ? [{ child, completion: true, messages: [] }] : []));
+	const notified = vi.spyOn(scheduler, "markNotified").mockImplementation(() => {
+		ready = false;
+	});
+	const { h } = await setup((pi) => {
+		registerBackgroundRuns(pi, scheduler);
+		continuation(pi);
+	}, false);
+	await h.session.prompt("/persist on");
+	h.setResponses([
+		call("yield_turn", { reason: "waiting", child: "sample", next: "Collect the sample" }),
+		answer("Collected."),
+		call("yield_turn", { reason: "done" }),
+	]);
+	await h.session.prompt("Wait for the child");
+	expect(h.faux.state.callCount).toBe(1);
+	child.state = "completed";
+	child.finishedAt = 2;
+	ready = true;
+	publish();
+	await vi.waitFor(() => {
+		expect(h.getPendingResponseCount()).toBe(0);
+		expect(h.session.isIdle).toBe(true);
+	});
+	expect(notified).toHaveBeenCalledTimes(1);
+	expect(h.session.messages.filter((m) => m.role === "custom").map((m) => m.customType)).toEqual([
+		"persist.mode",
+		"subagent-update",
+		"persist.review",
+	]);
 });

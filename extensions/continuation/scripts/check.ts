@@ -1,5 +1,5 @@
 const root = new URL("..", import.meta.url).pathname;
-const outdir = "/tmp/pi-goal-extension-check";
+const outdir = "/tmp/pi-continuation-extension-check";
 
 await run(["rm", "-rf", outdir]);
 await run([

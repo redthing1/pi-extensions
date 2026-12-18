@@ -25,29 +25,24 @@ import {
 	type GoalStateReason,
 	type GoalToolResponse,
 } from "./types.js";
-import { goalStatusLine } from "./ui/status.js";
 
-const GOAL_STATUS_KEY = "goal";
 type GoalChangeReason = "pause" | "resume" | "budget" | "complete" | "blocked";
 
 export class GoalRuntime {
 	private readonly store: GoalStore;
 	private readonly accounting = new GoalAccounting();
 	private continuationQueued = false;
-	private statusTimer: ReturnType<typeof setInterval> | undefined;
-	private statusContext: ExtensionContext | undefined;
 	private settledOutcome: "error" | "success" | undefined;
 
-	constructor(private readonly pi: ExtensionAPI) {
+	constructor(private readonly pi: ExtensionAPI, private readonly changed: (ctx: ExtensionContext) => void = () => {}) {
 		this.store = new GoalStore(pi);
 	}
 
 	restore(ctx: ExtensionContext): void {
-		this.stopStatusTimer();
 		this.accounting.clear();
 		this.resetContinuation();
 		this.store.restore(ctx);
-		this.updateStatus(ctx);
+		this.changed(ctx);
 	}
 
 	goal(): Goal | null {
@@ -123,8 +118,7 @@ export class GoalRuntime {
 		this.flush(ctx);
 		this.resetContinuation();
 		this.store.commit(null, "clear");
-		this.stopStatusTimer();
-		this.updateStatus(ctx);
+		this.changed(ctx);
 		return { goal: null, message: "Goal cleared" };
 	}
 
@@ -150,8 +144,7 @@ export class GoalRuntime {
 	onTurnStart(ctx: ExtensionContext): void {
 		this.continuationQueued = false;
 		this.accounting.startTurn(this.goal());
-		if (this.goal()?.status === "active") this.startStatusTimer(ctx);
-		this.updateStatus(ctx);
+		this.changed(ctx);
 	}
 
 	onMessageEnd(message: AgentMessage, ctx: ExtensionContext): void {
@@ -161,8 +154,7 @@ export class GoalRuntime {
 
 	onTurnEnd(ctx: ExtensionContext): void {
 		this.applyUsage(this.accounting.finish(this.goal()), ctx);
-		this.stopStatusTimer();
-		this.updateStatus(ctx);
+		this.changed(ctx);
 	}
 
 	onAgentEnd(messages: AgentMessage[], ctx: ExtensionContext): void {
@@ -175,7 +167,12 @@ export class GoalRuntime {
 		this.settledOutcome = assistant.stopReason === "error" ? "error" : "success";
 	}
 
-	onAgentSettled(ctx: ExtensionContext): void {
+	onAgentSettled(ctx: ExtensionContext, aborted = false): void {
+		if (aborted) {
+			this.resetContinuation();
+			this.pauseAfterInterrupt(ctx);
+			return;
+		}
 		switch (this.settledOutcome) {
 			case "error":
 				this.settledOutcome = undefined;
@@ -192,8 +189,6 @@ export class GoalRuntime {
 	onSessionShutdown(ctx: ExtensionContext): void {
 		this.applyUsage(this.accounting.finish(this.goal()), ctx);
 		this.resetContinuation();
-		this.stopStatusTimer();
-		ctx.ui.setStatus(GOAL_STATUS_KEY, undefined);
 	}
 
 	maybeContinue(ctx: ExtensionContext): void {
@@ -215,7 +210,7 @@ export class GoalRuntime {
 
 	private launch(ctx: ExtensionContext, customType: string, content: string): void {
 		this.continuationQueued = true;
-		this.updateStatus(ctx);
+		this.changed(ctx);
 		this.pi.sendMessage({
 			customType,
 			content,
@@ -250,8 +245,7 @@ export class GoalRuntime {
 
 	private commit(goal: Goal, reason: Exclude<GoalStateReason, "clear">, ctx: ExtensionContext): void {
 		this.store.commit(goal, reason);
-		if (goal.status !== "active") this.stopStatusTimer();
-		this.updateStatus(ctx);
+		this.changed(ctx);
 	}
 
 	private resetContinuation(): void {
@@ -277,26 +271,6 @@ export class GoalRuntime {
 		const goal = this.goal();
 		if (!goal) throw new Error("No goal is currently set.");
 		return goal;
-	}
-
-	private updateStatus(ctx: ExtensionContext): void {
-		if (!ctx.hasUI) return;
-		ctx.ui.setStatus(GOAL_STATUS_KEY, goalStatusLine(this.displayGoal(), ctx.ui.theme));
-	}
-
-	private startStatusTimer(ctx: ExtensionContext): void {
-		this.statusContext = ctx;
-		if (this.statusTimer) return;
-		this.statusTimer = setInterval(() => {
-			const activeContext = this.statusContext;
-			if (activeContext) this.updateStatus(activeContext);
-		}, 1000);
-	}
-
-	private stopStatusTimer(): void {
-		if (this.statusTimer) clearInterval(this.statusTimer);
-		this.statusTimer = undefined;
-		this.statusContext = undefined;
 	}
 }
 

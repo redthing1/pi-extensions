@@ -1,5 +1,5 @@
 {
-  "name": "pi-goal-extension",
+  "name": "pi-continuation-extension",
   "private": true,
   "type": "module",
   "scripts": {

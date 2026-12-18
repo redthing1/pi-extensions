@@ -13,6 +13,7 @@ import {
 import { Box, Container, Spacer, Text } from "@earendil-works/pi-tui";
 import { publishToolEffectAnalyzer } from "../shared/tool-effects.ts";
 import { observeActiveWorkspace } from "../shared/active-workspace.ts";
+import { registerProducer } from "../shared/continuation.ts";
 import { waitNotices } from "../shared/foreground-wait.ts";
 import {
 	AUTOMATIC_UPDATES_OFF,
@@ -73,12 +74,15 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 	let busy = false;
 	let prompting = false;
 	let stopped = false;
-	let userInput = false;
 	let closed = false;
 	let scheduled = false;
 	let deliveryTimer: ReturnType<typeof setTimeout> | undefined;
 	let runSignal: AbortSignal | undefined;
 	let jobs = new Jobs(schedule);
+	const delivery = registerProducer(pi, "job", (id) => {
+		const job = jobs.entries.get(id);
+		return !closed && !stopped && !!job?.background && job.wake && !job.announced;
+	});
 	const workspace = observeActiveWorkspace(pi, (access) => {
 		if (access.kind === "unavailable") interrupt();
 		if (access.kind === "ready") {
@@ -143,8 +147,12 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 					}
 				: {}),
 		}));
+		const receipt = jobs.receipt(ready);
 		return {
-			commit: jobs.receipt(ready),
+			commit() {
+				receipt();
+				for (const job of ready) delivery.received(job.id);
+			},
 			message: {
 				customType: "background-result",
 				content: ready
@@ -240,6 +248,7 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 	function interrupt() {
 		clearTimeout(deliveryTimer);
 		stopped = true;
+		delivery.muted();
 		return jobs.mute();
 	}
 	function mute(context: ExtensionContext, explicit = false) {
@@ -512,7 +521,6 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 			await jobs.close();
 			jobs = new Jobs(schedule);
 			stopped = false;
-			userInput = false;
 			runSignal = undefined;
 			busy = false;
 		}
@@ -523,14 +531,8 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 		runSignal = context.signal;
 		busy = true;
 	});
-	pi.on("input", (event) => {
-		userInput = event.source !== "extension";
-	});
-	pi.on("before_agent_start", (event) => {
-		const freshUser = event.messageType === "user" && userInput;
-		userInput = false;
-		if (!freshUser) return;
-		stopped = false;
+	pi.on("message_start", (event) => {
+		if (event.source === "interactive" || event.source === "rpc") stopped = false;
 	});
 	pi.on("agent_end", (event) => {
 		const last = [...event.messages].reverse().find((message) => message.role === "assistant");

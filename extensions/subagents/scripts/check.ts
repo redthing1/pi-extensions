@@ -10,6 +10,7 @@ import { createActiveWorkspacePublisher } from "../../shared/active-workspace.ts
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { type ToolCall, validateToolArguments } from "@earendil-works/pi-ai";
 import {
+	createEventBus,
 	initTheme,
 	ForegroundController,
 	type KeybindingsManager,
@@ -713,6 +714,7 @@ async function checkBackgroundDelivery(): Promise<void> {
 		} as unknown as ExtensionToolContext;
 		const pi = {
 			registerMessageRenderer() {},
+			events: createEventBus(),
 			on: (name: string, handler: (event: unknown, context: ExtensionContext) => unknown) => {
 				handlers.set(name, handler);
 			},
@@ -1370,6 +1372,7 @@ async function checkMessageOwnershipAndIndividualDelivery(): Promise<void> {
 	registerBackgroundRuns(
 		{
 			registerMessageRenderer() {},
+			events: createEventBus(),
 			on: (name: string, handler: (event: unknown, context: ExtensionContext) => unknown) => {
 				handlers.set(name, handler);
 			},

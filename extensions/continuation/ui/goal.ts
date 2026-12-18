@@ -1,6 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { formatDuration, formatTokens } from "../format.js";
-import type { Goal } from "../types.js";
+import { formatDuration, formatTokens } from "../goal/format.js";
+import type { Goal } from "../goal/types.js";
 
 export function goalStatusLine(goal: Goal | null, theme?: Theme): string | undefined {
 	if (!goal) return undefined;

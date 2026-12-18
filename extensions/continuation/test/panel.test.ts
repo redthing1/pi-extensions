@@ -1,7 +1,7 @@
 import type { KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
 import { Container } from "@earendil-works/pi-tui";
 import { expect, test } from "vitest";
-import { DetailView } from "../src/ui/panel-views.ts";
+import { DetailView } from "../goal/ui/panel-views.ts";
 
 test("detail views preserve their scroll position through container invalidation", () => {
 	const theme = { bold: (text: string) => text, fg: (_color: string, text: string) => text } as Theme;

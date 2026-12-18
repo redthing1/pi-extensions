@@ -71,7 +71,7 @@ try {
 	for (const file of [
 		"scripts/check-package.ts",
 		"extensions/shared/scripts/check.ts",
-		"extensions/goal/scripts/verify-core.ts",
+		"extensions/continuation/scripts/verify-core.ts",
 		"extensions/schedule/scripts/check.ts",
 		"extensions/execution-guard/scripts/check.ts",
 		"extensions/safety/scripts/check.ts",

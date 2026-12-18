@@ -14,6 +14,6 @@ async function entries(extensions?: string[]) {
 	return resources.extensions.filter((entry) => entry.enabled).map((entry) => entry.path).sort();
 }
 assert.deepEqual(await entries(), manifest.pi.extensions.map((entry: string) => resolve(root, entry)).sort());
-const selection = ["extensions/goal/index.ts", "extensions/subagents/index.ts"];
+const selection = ["extensions/continuation/index.ts", "extensions/subagents/index.ts"];
 assert.deepEqual(await entries(selection), selection.map((entry) => resolve(root, entry)).sort());
 console.log("package discovery and selection: ok");

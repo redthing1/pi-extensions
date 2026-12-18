@@ -1,10 +1,10 @@
 import { strict as assert } from "node:assert";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { accountGoalUsage, blockGoal, completeGoal, createGoal, markGoalProviderError, pauseGoal, resumeGoal, setGoalBudget } from "../src/domain.js";
-import { GoalRuntime } from "../src/runtime.js";
-import { GoalStore } from "../src/store.js";
-import { GOAL_CONTINUATION_MESSAGE, GOAL_STATE_ENTRY } from "../src/types.js";
+import { accountGoalUsage, blockGoal, completeGoal, createGoal, markGoalProviderError, pauseGoal, resumeGoal, setGoalBudget } from "../goal/domain.js";
+import { GoalRuntime } from "../goal/runtime.js";
+import { GoalStore } from "../goal/store.js";
+import { GOAL_CONTINUATION_MESSAGE, GOAL_STATE_ENTRY } from "../goal/types.js";
 
 type SentMessage = Parameters<ExtensionAPI["sendMessage"]>[0];
 
