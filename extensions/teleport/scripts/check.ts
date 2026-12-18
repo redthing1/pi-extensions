@@ -103,8 +103,9 @@ function checkWorkspacePaths(): void {
 	assert.equal(resolveWorkspacePath("file.txt", location), "/workspace/project/file.txt");
 	assert.equal(resolveWorkspacePath("~/file.txt", location), "/home/remote/file.txt");
 	assert.equal(resolveWorkspacePath("~", location), "/home/remote");
-	assert.equal(resolveWorkspacePath("@/tmp/file.txt", location), "/tmp/file.txt");
-	assert.equal(resolveWorkspacePath("space\u202ffile.txt", location), "/workspace/project/space file.txt");
+	assert.equal(resolveWorkspacePath("@/tmp/file.txt", location), "/workspace/project/@/tmp/file.txt");
+	assert.equal(resolveWorkspacePath("space\u202ffile.txt", location), "/workspace/project/space\u202ffile.txt");
+	assert.equal(resolveWorkspacePath("space file.txt", location), "/workspace/project/space file.txt");
 	assert.throws(() => resolveWorkspacePath("nul\0path", location), /Invalid workspace path/u);
 }
 
@@ -172,6 +173,8 @@ async function checkAutocomplete(): Promise<void> {
 				entries: [
 					{ name: "src", kind: "directory" },
 					{ name: "space file.txt", kind: "file" },
+					{ name: "!script", kind: "file" },
+					{ name: "@draft", kind: "file" },
 					{ name: "src\u001b]52;c;fixture\u0007", kind: "file" },
 					{ name: "src\nfixture", kind: "file" },
 				],
@@ -186,10 +189,16 @@ async function checkAutocomplete(): Promise<void> {
 	const remote = await provider.getSuggestions(["@sr"], 0, 3, { signal });
 	assert.deepEqual(remote?.items[0], {
 		value: "@src/",
+		trigger: "@",
 		label: "src/",
 		description: "src/",
 	});
 	assert.deepEqual(listed, ["."]);
+	for (const [prefix, value] of [["@!", "@./!script"], ["@@", "@@draft"], ["@/sr", "@/src/"], ["@/!", '@"/!script"']] as const) {
+		const match = await provider.getSuggestions([prefix], 0, prefix.length, { signal });
+		assert.equal(match?.items[0]?.value, value);
+		assert.equal(match?.items[0]?.trigger, "@");
+	}
 	assert.equal(remote?.items.length, 1, "control-character filenames must not be inserted into the editor");
 	assert.deepEqual(await provider.getSuggestions(["hello"], 0, 5, { signal }), localSuggestions);
 	assert.deepEqual(await provider.getSuggestions(["/model"], 0, 6, { signal }), localSuggestions);

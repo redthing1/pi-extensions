@@ -21,6 +21,11 @@ it("guards Teleport dispatch and inherits policy into children", async () => {
 		pathToFileURL(resolve(root, "packages/ai/src/index.ts")).href
 	);
 	const destination = { cwd: "/srv/project", home: "/home/remote" };
+	const remote = {
+		identity: { ...destination, label: "synthetic remote", root: destination.cwd },
+		assertActive() {},
+		registerCompatibleTool() {},
+	};
 	const dispatched: string[] = [];
 	const workspace = {
 		exec(command: string, onData: (stream: string, chunk: Buffer) => void) {
@@ -34,14 +39,7 @@ it("guards Teleport dispatch and inherits policy into children", async () => {
 		extensionFactories: [
 			(pi: ExtensionAPI) => {
 				executionGuard(pi);
-				createActiveWorkspacePublisher(pi).publish({
-					phase: "ready",
-					workspace: {
-						identity: { ...destination, label: "synthetic remote", root: destination.cwd },
-						assertActive() {},
-						registerCompatibleTool() {},
-					},
-				});
+				createActiveWorkspacePublisher(pi).publish({ phase: "ready", workspace: remote });
 				registerRemoteTools(pi, workspace, destination);
 				pi.on("session_start", () => pi.setActiveTools(["bash", "find", "grep"]));
 			},
@@ -80,8 +78,14 @@ it("guards Teleport dispatch and inherits policy into children", async () => {
 
 	// The real child contributor contract must explicitly load the guard, including in grandchildren.
 	const handlers = new Map<string, ((value: unknown) => void)[]>();
+	let inspectTool!: (
+		event: { toolName: string; input: { path: string } },
+		ctx: { cwd: string },
+	) => { block: true } | undefined;
 	const api = {
-		on() {},
+		on(name: string, handler: typeof inspectTool) {
+			if (name === "tool_call") inspectTool = handler;
+		},
 		events: {
 			on(name: string, handler: (value: unknown) => void) {
 				handlers.set(name, [...(handlers.get(name) ?? []), handler]);
@@ -95,6 +99,14 @@ it("guards Teleport dispatch and inherits policy into children", async () => {
 	process.env.PI_EXECUTION_GUARD_PROTECTED_PATHS = JSON.stringify(["/inherited-reference"]);
 	executionGuard(api);
 	assert.equal(process.env.PI_EXECUTION_GUARD_PROTECTED_PATHS, undefined);
+	const rootUrl = pathToFileURL(resolve("/")).href;
+	const inspect = (path: string) => inspectTool({ toolName: "find", input: { path } }, { cwd: root });
+	assert.equal(inspect(rootUrl)?.block, true);
+	assert.equal(inspect("@/"), undefined);
+	createActiveWorkspacePublisher(api).publish({ phase: "ready", workspace: remote });
+	assert.equal(inspect(rootUrl), undefined);
+	assert.equal(inspect("/")?.block, true);
+
 	const observer = observeChildPolicyContributors(api);
 	const intent: ChildRunIntent = {
 		origin: { kind: "interactive" },

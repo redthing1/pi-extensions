@@ -78,9 +78,11 @@ function completionItem(
 ): AutocompleteItem {
 	const directory = entry.kind === "directory";
 	const path = `${directoryPrefix}${entry.name}${directory ? "/" : ""}`;
-	const quote = quoted || /\s/u.test(path);
+	const text = atPrefix && path.startsWith("!") ? `./${path}` : path;
+	const quote = quoted || /\s/u.test(text) || (atPrefix && /^\/[^/]+$/u.test(text));
 	return {
-		value: `${atPrefix ? "@" : ""}${quote ? `"${path}"` : path}`,
+		value: `${atPrefix ? "@" : ""}${quote ? `"${text}"` : text}`,
+		...(atPrefix && { trigger: "@" }),
 		label: `${entry.name}${directory ? "/" : ""}`,
 		description: path,
 	};

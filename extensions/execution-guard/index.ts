@@ -30,8 +30,9 @@ export default function executionGuard(pi: ExtensionAPI): void {
 			home: identity?.home ?? homedir(),
 			pathStyle: identity ? "posix" : process.platform === "win32" ? "win32" : "posix",
 		};
-		const path = typeof event.input.path === "string" ? event.input.path.replace(/^@/u, "") : ".";
-		const violation = inspectTraversal([path], context);
+		const path = typeof event.input.path === "string" ? event.input.path : ".";
+		const target = !identity && path.startsWith("file://") ? fileURLToPath(path) : path;
+		const violation = inspectTraversal([target], context);
 		return violation ? { block: true, reason: blockReason(violation) } : undefined;
 	});
 	publishChildPolicyContributor(pi, {

@@ -83,7 +83,7 @@ describe("vLLM request policy", () => {
 		).result();
 
 		expect(main.payload().messages).toEqual([
-			{ role: "developer", content: "Synthetic instructions" },
+			{ role: "system", content: "Synthetic instructions" },
 			{ role: "user", content: "hello" },
 		]);
 		expect(main.payload().tools).toMatchObject([{ type: "function", function: { name: "read" } }]);

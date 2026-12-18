@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 export default async function () {
 	const checkout = process.env.PI_CHECKOUT;
 	if (!checkout) throw new Error("PI_CHECKOUT must name the harness source checkout");
-	const { default: base } = await import(
+	const { shared: base } = await import(
 		pathToFileURL(resolve(checkout, "packages/coding-agent/vitest.config.ts")).href
 	);
 	return {
@@ -12,6 +12,7 @@ export default async function () {
 		root: fileURLToPath(new URL(".", import.meta.url)),
 		test: {
 			...base.test,
+			isolate: true,
 			cache: false,
 			include: ["extensions/**/test/*.test.ts", "extensions/**/scripts/*.test.ts", "test/**/*.test.ts"],
 			exclude: ["extensions/compact-horizon/test/**"],

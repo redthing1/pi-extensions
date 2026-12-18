@@ -102,7 +102,7 @@ export class ObjectiveEditView implements Component {
 		this.editor.invalidate();
 	}
 
-	render(width: number): string[] {
+	render(width: number): readonly string[] {
 		return this.editor.render(width);
 	}
 
