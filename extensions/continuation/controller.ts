@@ -95,20 +95,21 @@ export class Controller {
 
 	command(args: string, ctx: ExtensionContext) {
 		if (ctx.mode !== "tui") return ctx.ui.notify("Persist requires the terminal UI.", "warning");
-		if (args === "on" && !this.pi.getActiveTools().includes("yield_turn")) {
+		if (args === "status") {
+			if (!this.persist.store.enabled) return ctx.ui.notify("persist · off", "info");
+			if (this.ownsGoal()) return ctx.ui.notify("persist · available after goal", "info");
+			this.view.expanded = !this.view.expanded;
+			return this.render();
+		}
+		if (args && args !== "on" && args !== "off") return ctx.ui.notify("Usage: /persist [on|off|status]", "warning");
+
+		const enabled = args ? args === "on" : !this.persist.store.enabled;
+		if (enabled && !this.pi.getActiveTools().includes("yield_turn")) {
 			return ctx.ui.notify("persist · enable yield_turn in the active tools first", "warning");
 		}
-		if (args === "on" || args === "off") {
-			this.persist.setEnabled(args === "on");
-			if (args === "off") this.view.expanded = false;
-			if (args === "on" && this.ownsGoal()) ctx.ui.notify("persist · available after goal", "info");
-		} else if (!args) {
-			if (!this.persist.store.enabled) return ctx.ui.notify("persist · off · /persist on to enable", "info");
-			this.view.expanded = !this.view.expanded;
-			this.render();
-		} else {
-			ctx.ui.notify("Usage: /persist [on|off]", "warning");
-		}
+		if (!enabled) this.view.expanded = false;
+		this.persist.setEnabled(enabled);
+		if (this.ownsGoal()) ctx.ui.notify(enabled ? "persist · available after goal" : "persist · off", "info");
 	}
 
 	toggle(ctx: ExtensionContext) {

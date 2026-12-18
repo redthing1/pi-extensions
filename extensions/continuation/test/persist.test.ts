@@ -60,6 +60,39 @@ async function setup(options: { enabled?: boolean; mode?: string; extra?: (pi: E
 	return { h, session, api, ui, line: () => line, reviews, shortcut };
 }
 
+test("bare /persist toggles the branch and status only changes the view", async () => {
+	const { h, session, line, ui } = await setup({ enabled: false });
+	await session.prompt("/persist status");
+	expect(line()).toBeUndefined();
+	expect(ui.setWidget).not.toHaveBeenCalled();
+
+	await session.prompt("/persist");
+	expect(line()).toContain("persist");
+	await session.prompt("/persist status");
+	expect(ui.setWidget).toHaveBeenLastCalledWith("persist", expect.any(Function), { placement: "aboveEditor" });
+	await session.prompt("/persist status");
+	expect(ui.setWidget).toHaveBeenLastCalledWith("persist", undefined);
+	expect(line()).toContain("persist");
+
+	await session.prompt("/persist status");
+	await session.prompt("/persist");
+	expect(line()).toBeUndefined();
+	expect(ui.setWidget).toHaveBeenLastCalledWith("persist", undefined);
+	await session.prompt("/persist on");
+	expect(ui.setWidget).toHaveBeenLastCalledWith("persist", undefined);
+	expect(h.faux.state.callCount).toBe(0);
+});
+
+test("both ways to enable Persist require yield_turn", async () => {
+	const { session, ui, line } = await setup({ enabled: false });
+	session.setActiveToolsByName(session.getActiveToolNames().filter((name: string) => name !== "yield_turn"));
+	for (const command of ["/persist", "/persist on"]) {
+		await session.prompt(command);
+		expect(ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("yield_turn"), "warning");
+		expect(line()).toBeUndefined();
+	}
+});
+
 test.each(["text", "done", "blocked"])("reviews a %s stop once and closes without repeating text", async (kind) => {
 	const { h, session, reviews, line, api } = await setup();
 	h.setResponses([
@@ -81,7 +114,7 @@ test("recovers a premature stop, rechecks real work and retires next", async () 
 	await session.prompt("investigate");
 	expect(reviews()).toHaveLength(2);
 	expect(reviews()[1].content).toContain("Only warm improved");
-	await session.prompt("/persist");
+	await session.prompt("/persist status");
 	const widget = ui.setWidget.mock.calls.at(-1)[1](null, ui.theme);
 	expect(widget.render(80).join(" ")).toContain("Only warm improved");
 	expect(widget.render(80).join(" ")).not.toContain("Check cold");
@@ -330,7 +363,7 @@ test("timed recheck fires once after a nonmodal pause in work", async () => {
 	h.setResponses([call("yield_turn", { reason: "waiting", seconds: 1, next: "check" }), answer("verified"), done()]);
 	await session.prompt("recheck in one second");
 	expect(line()).toContain("waiting");
-	await session.prompt("/persist");
+	await session.prompt("/persist status");
 	await vi.waitFor(() => expect(h.getPendingResponseCount()).toBe(0), { timeout: 2500 });
 	expect(reviews()).toHaveLength(1);
 	expect(h.eventsOfType("agent_settled")).toHaveLength(2);
@@ -348,7 +381,7 @@ test("branch restoration restores a checkpoint without resurrecting a live wait"
 	session.refreshContext();
 	await session.extensionRunner.emit({ type: "session_tree", oldLeafId, newLeafId: leaf });
 	expect(line()).toContain("paused");
-	await session.prompt("/persist");
+	await session.prompt("/persist status");
 	const widget = ui.setWidget.mock.calls.at(-1)[1](null, ui.theme);
 	expect(widget.render(80).join(" ")).toContain("Compare cold samples");
 	expect(h.faux.state.callCount).toBe(2);

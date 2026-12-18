@@ -2,14 +2,16 @@
 
 ## Persist
 
-Use `/persist on` in the terminal to follow requests through on this branch.
-Pi checks a proposed finish before stopping. Even a short answer can cost
-one extra model request. While waiting for a job or child, Pi stays idle
-until the result arrives.
+In the terminal, `/persist` toggles Persist for the current conversation
+branch. Use `/persist on` or `/persist off` to set it explicitly.
 
-`/persist` toggles progress and the next step above the editor. Ctrl+O shows
-checkpoints and handoffs. F8 pauses or resumes continuation. Use the usual
-interrupt to stop running work. `/persist off` disables Persist for the branch.
+With Persist on, Pi checks whether it has completed your request before
+stopping. Even a short answer can cost one extra model request. Pi waits
+for job and subagent results without polling the model.
+
+`/persist status` shows or hides progress and the next step above the editor.
+Ctrl+O shows checkpoints and handoffs. F8 pauses or resumes continuation.
+Use the usual interrupt to stop running work.
 
 ## Goal
 

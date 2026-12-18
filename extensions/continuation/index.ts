@@ -10,7 +10,11 @@ export default function continuation(pi: ExtensionAPI) {
 	registerGoalTools(pi, goal);
 	registerGoalCommand(pi, goal);
 	pi.registerCommand("persist", {
-		description: "Show progress or set persistent work on this branch (/persist on|off)",
+		description: "Toggle persistent work · /persist status for progress",
+		getArgumentCompletions: (prefix) =>
+			["on", "off", "status"]
+				.filter((value) => prefix && value !== prefix && value.startsWith(prefix))
+				.map((value) => ({ value, label: value })),
 		handler: async (args, ctx) => controller.command(args.trim(), ctx),
 	});
 	pi.registerShortcut("f8", {
