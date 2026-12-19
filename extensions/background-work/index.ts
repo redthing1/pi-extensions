@@ -10,7 +10,7 @@ import {
 	type ToolDefinition,
 	type BashToolDetails,
 } from "@earendil-works/pi-coding-agent";
-import { Box, Container, Spacer, Text } from "@earendil-works/pi-tui";
+import { Box, Container, Text } from "@earendil-works/pi-tui";
 import { publishToolEffectAnalyzer } from "../shared/tool-effects.ts";
 import { observeActiveWorkspace } from "../shared/active-workspace.ts";
 import { registerProducer } from "../shared/continuation.ts";
@@ -32,8 +32,6 @@ import { MAX_MONITOR_TIMEOUT, MONITOR_TIMEOUT } from "./monitor.ts";
 import {
 	isBackgroundDetails,
 	jobView,
-	panel,
-	renderHeader,
 	renderCall,
 	renderJobs,
 	renderText,
@@ -266,10 +264,7 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 				if (isBackgroundDetails(result.details)) {
 					// Settle the native renderer's streaming state before replacing its final view.
 					shell.renderResult?.({ content: [], details: undefined }, options, theme, context);
-					const body = new Container();
-					body.addChild(renderJobs(result.details, options.expanded, theme));
-					body.addChild(new Spacer(1));
-					return panel(body, context.outputPad, theme);
+					return renderJobs(result.details, options.expanded, theme);
 				}
 				return (
 					shell.renderResult?.({ ...result, details: result.details }, options, theme, context) ??
@@ -377,8 +372,7 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 				: renderText(textOf(result), options.expanded, theme, context.isError),
 		);
 		if (footer) body.addChild(new Text(theme.fg("muted", footer.toLowerCase()), 2, 0));
-		body.addChild(new Spacer(1));
-		return panel(body, context.outputPad, theme);
+		return body;
 	}) satisfies NonNullable<ToolRenderers["renderResult"]>;
 	function registerTools() {
 		pi.registerToolDecorator("bash", (native) => defineTool(withBackground(native as ShellTool)));
@@ -388,7 +382,6 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 			defineTool({
 				name: "monitor",
 				label: "Monitor",
-				renderShell: "self",
 				description:
 					"Receive meaningful events while a command runs, such as a service becoming ready or a file changing.",
 				parameters: Type.Object({
@@ -403,8 +396,7 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 						}),
 					),
 				}),
-				renderCall: (args, theme, context) =>
-					renderHeader(renderShellCommand(args.command ?? "…", "Monitor", theme), context.outputPad, theme),
+				renderCall: (args, theme) => renderShellCommand(args.command ?? "…", "Monitor", theme),
 				renderResult,
 				async execute(id, args, signal, _update, context) {
 					monitorCalls.add(id);
@@ -429,9 +421,7 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 			defineTool({
 				name: "background_status",
 				label: "Background status",
-				renderShell: "self",
-				renderCall: (args, theme, context) =>
-					renderHeader(renderCall("status", args.id, theme), context.outputPad, theme),
+				renderCall: (args, theme) => renderCall("status", args.id, theme),
 				renderResult,
 				description:
 					"Inspect a background job’s current state and available output. Omit the ID for an overview of outstanding jobs.",
@@ -465,7 +455,6 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 				defineTool({
 					name: `background_${action}`,
 					label: action === "wait" ? "Wait for background job" : "Stop background job",
-					renderShell: "self",
 					renderCall: (args, theme, context) => {
 						startToolTimer(context);
 						const component = new Container();
@@ -474,7 +463,7 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 							const timer = toolTimerText(context, true);
 							if (timer) component.addChild(new Text(theme.fg("muted", timer.toLowerCase()), 2, 0));
 						}
-						return renderHeader(component, context.outputPad, theme);
+						return component;
 					},
 					renderResult: (result, options, theme, context) => {
 						const skipped =

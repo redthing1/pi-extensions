@@ -1,8 +1,6 @@
 import { keyHint, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	Container,
-	Box,
-	Spacer,
 	Text,
 	TruncatedText,
 	safeTerminalLabel,
@@ -60,19 +58,6 @@ export function renderCall(action: "status" | "wait" | "stop", id: string | unde
 	return new TruncatedText(
 		`${theme.fg("toolTitle", theme.bold(`Background ${action}`))}${id ? theme.fg("dim", ` · #${safeTerminalLabel(id)}`) : ""}`,
 	);
-}
-
-export function panel(content: Component, outputPad: number, theme: Theme): Box {
-	const box = new Box(outputPad, 0, (line) => theme.bg("toolPendingBg", line));
-	box.addChild(content);
-	return box;
-}
-
-export function renderHeader(content: Component, outputPad: number, theme: Theme): Component {
-	const body = new Container();
-	body.addChild(new Spacer(1));
-	body.addChild(content);
-	return panel(body, outputPad, theme);
 }
 
 export function renderJobs(

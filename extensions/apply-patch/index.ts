@@ -66,7 +66,7 @@ export default function (pi: ExtensionAPI) {
 			};
 		},
 		renderCall(_args, theme, context) {
-			return new Text(context.isPartial ? theme.fg("toolTitle", context.argsComplete ? "Checking patch…" : "Patching…") : "", 0, 0);
+			return new Text(context.isPartial ? theme.fg("toolTitle", theme.bold(context.argsComplete ? "Checking patch" : "Patching")) : "", 0, 0);
 		},
 		renderResult(result, options, theme) {
 			const details = result.details;
@@ -74,7 +74,7 @@ export default function (pi: ExtensionAPI) {
 				const text = result.content.map(part => part.type === "text" ? part.text : "").join("\n");
 				return new Text(safeTerminalText(text), 0, 0);
 			}
-			return new Text(renderPatch(details, options.expanded, theme), 0, 0);
+			return renderPatch(details, options.expanded, theme);
 		},
 	}));
 }

@@ -172,7 +172,8 @@ test.each([
 		const settledLines = row.render(100).map((line: string) => clean(line).trimEnd());
 		const durationLine = settledLines.findIndex((line: string) => line.includes(duration));
 		expect(settledLines[durationLine - 1].trim()).not.toBe("");
-		expect(settledLines.slice(durationLine + 1)).toEqual([""]);
+		expect(settledLines[1].trimStart()).toMatch(outcome === "error" ? /^✗ Background/ : /^• Background/);
+		expect(durationLine).toBe(settledLines.length - 1);
 		expect(text()).not.toContain("elapsed");
 		expect(vi.getTimerCount()).toBe(0);
 		vi.advanceTimersByTime(10000);
