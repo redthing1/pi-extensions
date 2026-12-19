@@ -1,3 +1,5 @@
+import type { ChangeResult, FileChange, FileSnapshot } from "../../shared/checked-files.mjs";
+import { RemoteMutationQueue } from "./mutation-queue.ts";
 import { isRecord } from "../transport/protocol.ts";
 import type { WorkerClient } from "../transport/worker-client.ts";
 import type { IsolatedWorkspaceRequest, IsolatedWorkspaceLayout } from "../../shared/active-workspace.ts";
@@ -41,6 +43,7 @@ export type WorkspaceSkillDocument = WorkspaceResourceDocument;
 export type WorkspacePromptDocument = WorkspaceResourceDocument;
 
 export class WorkspaceClient {
+	readonly mutations = new RemoteMutationQueue(this);
 	constructor(private readonly worker: Pick<WorkerClient, "request" | "invalidate">) {}
 
 	invalidate(error: Error): void {
@@ -49,6 +52,21 @@ export class WorkspaceClient {
 
 	async read(path: string): Promise<Buffer> {
 		return (await this.worker.request("read", { path }).promise).payload;
+	}
+
+	async readSnapshot(path: string, maxBytes: number): Promise<FileSnapshot> {
+		const { result, payload } = await this.worker.request("snapshot", { path, maxBytes }).promise;
+		if (typeof result.version !== "string" || typeof result.mode !== "number" || payload.length > maxBytes)
+			throw new Error("Invalid workspace snapshot");
+		return { version: result.version, mode: result.mode, content: payload };
+	}
+
+	async changeFile(path: string, change: FileChange, content?: Buffer): Promise<ChangeResult> {
+		const { result } = await this.worker.request("change_file", { path, change }, undefined, content).promise;
+		if (result.status === "applied") return { status: "applied" };
+		if ((result.status === "uncertain" || result.status === "failed") && typeof result.reason === "string")
+			return { status: result.status, reason: result.reason };
+		throw new Error("Invalid workspace mutation response");
 	}
 
 	async write(path: string, content: Buffer): Promise<void> {

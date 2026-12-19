@@ -133,18 +133,7 @@ async function checkInactiveMode(): Promise<void> {
 	assert.equal(harness.shutdownMessage(), undefined);
 	const localPath = join(localWorkspace, "apply-local.txt");
 	const movedPath = join(localWorkspace, "apply-local-moved.txt");
-	const result = await harness.executeTool("apply_patch", {
-		operations: [
-			{ type: "create_file", path: localPath, diff: "+one" },
-			{ type: "update_file", path: localPath, diff: "@@\n-one\n+two" },
-			{ type: "update_file", path: localPath, move_path: movedPath, diff: "@@\n-two\n+three" },
-			{ type: "delete_file", path: movedPath },
-		],
-	});
-	assert.deepEqual(
-		(result.details as { results: Array<{ status: string }> }).results.map((operation) => operation.status),
-		["completed", "completed", "completed", "completed"],
-	);
+	await checkPatchLifecycle(harness, localPath, movedPath, readFile);
 }
 
 async function checkReadyAndFailedMode(): Promise<void> {
@@ -312,7 +301,7 @@ async function checkReadyAndFailedMode(): Promise<void> {
 	assert.doesNotMatch(prompt, /local-skill/);
 	assert.match(prompt, /teleport-smoke/);
 	assert.match(prompt, /\/workspace\/\.pi\/skills\/teleport-smoke\/SKILL\.md/);
-	assert.match(prompt, /apply_patch: structured patch tool/);
+	assert.match(prompt, /apply_patch: patch tool/);
 	assert.equal(await harness.invoke("tool_call", toolCall("read")), undefined);
 	assert.equal(await harness.invoke("tool_call", toolCall("apply_patch")), undefined);
 	const workspace = providedWorkspace;
@@ -471,6 +460,31 @@ async function checkRemoteToolCwd(
 	}
 }
 
+async function checkPatchLifecycle(
+	harness: ReturnType<typeof createHarness>,
+	path: string,
+	moved: string,
+	read: (path: string) => Promise<Buffer>,
+): Promise<void> {
+	const patch = async (...lines: string[]) => {
+		const result = await harness.executeTool("apply_patch", {
+			input: ["*** Begin Patch", ...lines, "*** End Patch"].join("\n"),
+		});
+		return result.details as { stage: string; outcomes: Array<{ status: string }> };
+	};
+	const add = "*** Add File: " + path;
+	const update = "*** Update File: " + path;
+	const move = "*** Move to: " + moved;
+	const remove = "*** Delete File: " + moved;
+	assert.equal((await patch(add, "+one", update, "@@", "-one", "+two")).stage, "rejected");
+	assert.equal((await patch(add, "+one")).outcomes[0].status, "applied");
+	assert.equal((await patch(update, "@@", "-one", "+two", remove)).stage, "rejected");
+	assert.equal((await read(path)).toString(), "one\n");
+	assert.equal((await patch(update, move, "@@", "-one", "+three")).outcomes[0].status, "applied");
+	assert.equal((await read(moved)).toString(), "three\n");
+	assert.equal((await patch(remove)).outcomes[0].status, "applied");
+}
+
 async function checkRemoteApplyPatch(
 	harness: ReturnType<typeof createHarness>,
 	workspace: ActiveWorkspace,
@@ -478,23 +492,7 @@ async function checkRemoteApplyPatch(
 	assert(workspace.files);
 	const path = "/workspace/.teleport-apply-smoke.txt";
 	const movedPath = "/workspace/.teleport-apply-smoke-moved.txt";
-	const result = await harness.executeTool("apply_patch", {
-		operations: [
-			{ type: "create_file", path, diff: "+one" },
-			{ type: "update_file", path, diff: "@@\n-one\n+two" },
-			{
-				type: "update_file",
-				path,
-				move_path: movedPath,
-				diff: "@@\n-two\n+three",
-			},
-			{ type: "delete_file", path: movedPath },
-		],
-	});
-	assert.deepEqual(
-		(result.details as { results: Array<{ status: string }> }).results.map((operation) => operation.status),
-		["completed", "completed", "completed", "completed"],
-	);
+	await checkPatchLifecycle(harness, path, movedPath, file => workspace.files!.read(file));
 	assert.equal(await workspace.files.exists(path), false);
 	assert.equal(await workspace.files.exists(movedPath), false);
 }
@@ -790,7 +788,7 @@ function promptEvent(skills: Skill[] = [localSkill()]): {
 			toolSnippets: {
 				read: "remote read",
 				question: "local control plane",
-				apply_patch: "structured patch tool",
+				apply_patch: "patch tool",
 			},
 			contextFiles: [
 				{

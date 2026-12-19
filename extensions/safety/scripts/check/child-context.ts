@@ -626,8 +626,8 @@ function providedFiles(
 				throw new Error(`unexpected provided read: ${path}`);
 			return Buffer.from(JSON.stringify(config));
 		},
-		write: async () => undefined,
-		ensureParent: async () => undefined,
+		readSnapshot: async () => { throw new Error("unexpected snapshot"); },
+		changeFile: async () => { throw new Error("unexpected mutation"); },
 		remove: async () => undefined,
 		runExclusive: async (_path, operation) => operation(),
 	};

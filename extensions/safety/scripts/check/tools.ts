@@ -181,14 +181,13 @@ export function checkToolClassifier(): void {
 		"nested child cwd descriptors should preserve every commission path",
 	);
 
-	const patchTool = analyzeExtensionTool("apply_patch");
-	const paths = extractToolPaths(
-		{ operations: [{ path: "src/a.ts" }, { move_path: "src/b.ts" }] },
-		patchTool.pathInputs,
-	);
+	const patchTool = analyzeExtensionTool("apply_patch", {
+		input: "*** Begin Patch\n*** Update File: src/a.ts\n*** Move to: src/b.ts\n@@\n-old\n+new\n*** Delete File: c.ts\n*** End Patch",
+	});
 	assert(
-		paths.length === 2,
-		"apply_patch extractor should find operation paths",
+		patchTool.pathReferences?.map(ref => ref.path).join(",") === "src/a.ts,src/b.ts,c.ts" &&
+			patchTool.pathReferences.every(ref => ref.operation === "write"),
+		"apply_patch should report every source and destination",
 	);
 
 	const editTool = analyzeToolCall("edit");

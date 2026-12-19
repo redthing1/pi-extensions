@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { changeFile, readSnapshot } from "./checked-files.mjs";
 
 const ACTIVE_WORKSPACE_CHANNEL = "rt1.active-workspace.v1";
 const ACTIVE_WORKSPACE_QUERY_CHANNEL = "rt1.active-workspace.query.v1";
@@ -18,8 +19,8 @@ export interface WorkspaceFileOperations extends WorkspacePathOperations {
 	resolveEntry(path: string): Promise<string>;
 	exists(path: string): Promise<boolean>;
 	read(path: string): Promise<Buffer>;
-	write(path: string, content: Buffer): Promise<void>;
-	ensureParent(path: string): Promise<void>;
+	readSnapshot: typeof readSnapshot;
+	changeFile: typeof changeFile;
 	remove(path: string): Promise<void>;
 	runExclusive<T>(path: string, operation: () => Promise<T>): Promise<T>;
 }

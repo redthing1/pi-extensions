@@ -55,8 +55,8 @@ async function checkProvidedWorkspacePaths(agentDir: string): Promise<void> {
 		canonicalize: async (path) => path === "/workspace/sub/link" ? "/outside" : path,
 		exists: async () => false,
 		read: async () => Buffer.alloc(0),
-		write: async () => undefined,
-		ensureParent: async () => undefined,
+		readSnapshot: async () => { throw new Error("unexpected snapshot"); },
+		changeFile: async () => { throw new Error("unexpected mutation"); },
 		remove: async () => undefined,
 		runExclusive: async (_path, operation) => operation(),
 	};

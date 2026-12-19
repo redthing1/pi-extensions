@@ -17,6 +17,8 @@ let cwd;
 const requests = new Set();
 const FILE_OPERATIONS = new Set([
 	"read",
+	"snapshot",
+	"change_file",
 	"write",
 	"stat",
 	"canonicalize",
@@ -169,7 +171,7 @@ try {
 		throw new Error("worker requires an owned scratch directory, nonce, and cwd");
 	// All first-party modules are statically imported above. Retire their files
 	// before readiness; only the ownership marker and live overflow need storage.
-	for (const name of ["worker.mjs", "protocol.mjs", "paths.mjs", "files.mjs", "processes.mjs", "resources.mjs"]) {
+	for (const name of ["worker.mjs", "protocol.mjs", "paths.mjs", "files.mjs", "checked-files.mjs", "processes.mjs", "resources.mjs"]) {
 		await rm(join(cleanupDirectory, name));
 	}
 	cwd = await realpath(resolveStartupPath(requestedCwd));

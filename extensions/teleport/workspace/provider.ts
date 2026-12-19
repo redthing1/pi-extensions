@@ -7,7 +7,6 @@ import type {
 } from "../../shared/active-workspace.ts";
 import { WorkerRequestError } from "../transport/worker-client.ts";
 import type { WorkspaceClient } from "./client.ts";
-import { RemoteMutationQueue } from "./mutation-queue.ts";
 import { resolveWorkspacePath, type WorkspaceLocation } from "./path.ts";
 
 export interface TeleportWorkspaceProvider {
@@ -80,7 +79,6 @@ export function createWorkspaceFileOperations(
 	workspace: WorkspaceClient,
 	location: WorkspaceLocation,
 ): WorkspaceFileOperations {
-	const mutations = new RemoteMutationQueue(workspace);
 	return {
 		resolveEntry: (path) =>
 			resolveEntry(workspace, resolveWorkspacePath(path, location)),
@@ -108,10 +106,10 @@ export function createWorkspaceFileOperations(
 			}
 		},
 		read: (path) => workspace.read(path),
-		write: (path, content) => workspace.write(path, content),
-		ensureParent: (path) => workspace.mkdir(posix.dirname(path)),
+		readSnapshot: (path, maxBytes) => workspace.readSnapshot(path, maxBytes),
+		changeFile: (path, change, content) => workspace.changeFile(path, change, content),
 		remove: (path) => workspace.remove(path),
-		runExclusive: mutations.run,
+		runExclusive: (path, operation) => workspace.mutations.run(path, operation),
 	};
 }
 

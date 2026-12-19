@@ -18,6 +18,7 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { changeFile, readSnapshot } from "./checked-files.mjs";
 import { FRAME, MAX_PAYLOAD_BYTES } from "./protocol.mjs";
 
 export function createFileOperations({ resolveRemotePath, writeFrame }) {
@@ -207,6 +208,16 @@ export function createFileOperations({ resolveRemotePath, writeFrame }) {
 	}
 	return async function handleFileOperation(id, op, params, frame) {
 		switch (op) {
+			case "snapshot": {
+				const { content, version, mode } = await readSnapshot(resolveRemotePath(params.path), params.maxBytes);
+				writeFrame(FRAME.result, { id, result: { version, mode } }, content);
+				return;
+			}
+			case "change_file": {
+				const result = await changeFile(resolveRemotePath(params.path), params.change, frame.payload);
+				writeFrame(FRAME.result, { id, result });
+				return;
+			}
 			case "read": {
 				const path = resolveRemotePath(params.path);
 				const metadata = await stat(path);

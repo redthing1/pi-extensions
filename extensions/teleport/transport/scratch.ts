@@ -8,10 +8,17 @@ export const WORKER_ASSETS = [
 	"protocol.mjs",
 	"paths.mjs",
 	"files.mjs",
+	"checked-files.mjs",
 	"processes.mjs",
 	"resources.mjs",
 ] as const;
 const DEFAULT_WORKER = fileURLToPath(new URL("../worker/worker.mjs", import.meta.url));
+
+export function workerAsset(name: string, workerPath = DEFAULT_WORKER): string {
+	return name === "checked-files.mjs" && workerPath === DEFAULT_WORKER
+		? fileURLToPath(new URL("../../shared/checked-files.mjs", import.meta.url))
+		: join(dirname(workerPath), name);
+}
 
 /** One endpoint directory, allocated exclusively and never discovered by scanning. */
 export class RemoteScratch {
@@ -43,7 +50,7 @@ export class RemoteScratch {
 		const files = await Promise.all(
 			WORKER_ASSETS.map(async (name) => ({
 				path: `${this.path}/${name}`,
-				content: await readFile(join(dirname(workerPath), name), "utf8"),
+				content: await readFile(workerAsset(name, workerPath), "utf8"),
 			})),
 		);
 		const command = [

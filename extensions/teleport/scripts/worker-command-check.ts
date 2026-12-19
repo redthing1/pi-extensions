@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symli
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { quotePosix } from "../transport/master.ts";
+import { workerAsset, WORKER_ASSETS } from "../transport/scratch.ts";
 import { workerCommand } from "../transport/worker-command.ts";
 import { WorkerClient } from "../transport/worker-client.ts";
 
@@ -87,7 +88,7 @@ try {
 					const cleanup = join(home, "worker scratch");
 					mkdirSync(cleanup);
 					const worker = join(cleanup, "worker.mjs");
-					cpSync(new URL("../worker/", import.meta.url), cleanup, { recursive: true });
+					for (const name of WORKER_ASSETS) cpSync(workerAsset(name), join(cleanup, name));
 					writeFileSync(join(cleanup, ".owner"), "test-nonce", { mode: 0o600 });
 					const child = spawn("/bin/sh", ["-c", workerCommand(worker, "test-nonce", ".", cleanup)], {
 						cwd,

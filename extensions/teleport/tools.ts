@@ -20,7 +20,6 @@ import {
 import { isRecord } from "./transport/protocol.ts";
 import { WorkerRequestError } from "./transport/worker-client.ts";
 import type { WorkspaceClient, WorkspaceEntry, WorkspaceMetadata } from "./workspace/client.ts";
-import { RemoteMutationQueue } from "./workspace/mutation-queue.ts";
 import { resolveWorkspacePath, type WorkspaceLocation } from "./workspace/path.ts";
 import type { RemoteOutputs } from "./outputs.ts";
 
@@ -56,7 +55,7 @@ export function registerRemoteTools(
 	location: WorkspaceLocation,
 	outputs: RemoteOutputs,
 ): void {
-	const mutations = new RemoteMutationQueue(workspace);
+	const mutationQueue = <T>(path: string, operation: () => Promise<T>) => workspace.mutations.run(path, operation);
 	const pathOperations = {
 		resolvePath: (path: string) => resolveWorkspacePath(path, location),
 	};
@@ -72,7 +71,7 @@ export function registerRemoteTools(
 	const writeOperations = {
 		...pathOperations,
 		mkdir: (path: string) => workspace.mkdir(path),
-		mutationQueue: mutations.run,
+		mutationQueue,
 		writeFile: (path: string, content: string) => workspace.write(path, Buffer.from(content, "utf8")),
 	};
 
@@ -80,7 +79,7 @@ export function registerRemoteTools(
 		operations: {
 			...pathOperations,
 			access: readOperations.access,
-			mutationQueue: mutations.run,
+			mutationQueue,
 			readFile: readOperations.readFile,
 			writeFile: writeOperations.writeFile,
 		},
