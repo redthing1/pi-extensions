@@ -2,7 +2,7 @@ import type { ExtensionContext, Theme, ToolRenderers } from "@earendil-works/pi-
 import { safeTerminalLabel, Text, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { Goal } from "../goal/types.ts";
 import type { Checkpoint, State } from "../persist/policy.ts";
-import { goalStatusLine } from "./goal.ts";
+import { statusLine } from "./status.ts";
 
 const hidden = { render: () => [], invalidate() {} };
 
@@ -29,21 +29,6 @@ export function controlRenderers(title: string): ToolRenderers {
 			return new Text(heading + theme.fg("muted", "  " + safeTerminalLabel(text)), 0, 0);
 		},
 	};
-}
-
-export function persistLine(state: State, reviewing: boolean, theme: Theme): string {
-	let detail = reviewing ? "reviewing" : "";
-	const { phase, wake } = state;
-	if (phase === "paused" || phase === "blocked") detail = phase;
-	if (phase === "needs_user") detail = "needs input";
-	if (phase === "waiting" && wake) {
-		detail =
-			wake.kind === "timer"
-				? "waiting " + Math.ceil((wake.due - wake.started) / 1000) + "s"
-				: "waiting " + (wake.kind === "job" ? "#" : "") + safeTerminalLabel(wake.id);
-	}
-	const color = phase === "paused" || phase === "needs_user" || phase === "blocked" ? "warning" : "muted";
-	return theme.fg("accent", "persist") + (detail ? theme.fg(color, " · " + detail) : "");
 }
 
 export function checkpointRows(state: Checkpoint, theme: Theme, width: number): string[] {
@@ -75,8 +60,7 @@ export class Presentation {
 		const running = this.inTurn && goal?.status === "active";
 		if (running && !this.timer) this.timer = setInterval(refresh, 1000);
 		if (!running) this.stopTimer();
-		const line = state ? persistLine(state, reviewing, ctx.ui.theme) : goalStatusLine(goal, ctx.ui.theme);
-		ctx.ui.setStatus("continuation", line);
+		ctx.ui.setStatus("continuation", statusLine(goal, state, reviewing, ctx.ui.theme));
 		if (this.expanded && state) {
 			ctx.ui.setWidget(
 				"persist",

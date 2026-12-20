@@ -108,10 +108,10 @@ export function registerBackgroundRuns(pi: ExtensionAPI, scheduler: SubagentSche
 			refresh();
 		});
 	}
-	function mute() {
+	function mute(source?: "ui_interrupt") {
 		generation++;
 		scheduler.mute();
-		delivery.muted();
+		delivery.muted(source);
 	}
 
 	const unsubscribe = scheduler.subscribe(schedule);
@@ -144,7 +144,7 @@ export function registerBackgroundRuns(pi: ExtensionAPI, scheduler: SubagentSche
 			onCommitted: handoff.commit,
 		};
 	});
-	pi.on("ui_interrupt", mute);
+	pi.on("ui_interrupt", (event) => mute(event.type));
 	pi.on("agent_end", (event) => {
 		const last = [...event.messages].reverse().find((message) => message.role === "assistant");
 		if (last?.role === "assistant" && (last.stopReason === "aborted" || last.stopReason === "error")) mute();

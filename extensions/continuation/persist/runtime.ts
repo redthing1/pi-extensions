@@ -6,7 +6,7 @@ import type {
 	TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
 import { canDeliver, observeDelivery } from "../../shared/continuation.ts";
-import { Run, type Checkpoint, type State, type Wake } from "./policy.ts";
+import { canResumeWork, Run, type Checkpoint, type State, type Wake } from "./policy.ts";
 import { PersistStore, reminder, review } from "./store.ts";
 
 export class Persist {
@@ -28,7 +28,7 @@ export class Persist {
 			(delivery) => {
 				const wake = this.state.wake ?? this.run?.proposedWake();
 				if (wake && wake.kind !== "timer" && wake.kind === delivery.kind && wake.id === delivery.id) {
-					this.begin(true);
+					this.delivered();
 				}
 			},
 			(kind) => {
@@ -70,15 +70,31 @@ export class Persist {
 	}
 
 	// A direct question may interrupt a wait without consuming the result.
-	begin(delivered = false) {
-		if (!this.store.enabled || this.state.phase === "paused" || !this.ready()) return;
-		this.run ??= new Run();
-		this.run.freshWork(delivered && this.state.wake?.kind === "timer");
-		const state = this.state.phase === "idle" ? {} : this.state;
-		this.save({ ...state, phase: "working", wake: delivered ? undefined : this.state.wake });
+	onUserMessage() {
+		if (this.state.phase !== "paused") this.begin(false);
 	}
 
-	pause(reason?: string) {
+	private delivered() {
+		if (this.state.phase === "paused" || this.state.phase === "interrupted" || !this.ready()) return;
+		this.begin(true);
+	}
+
+	private begin(consumeWake: boolean) {
+		this.run ??= new Run();
+		this.run.freshWork(consumeWake && this.state.wake?.kind === "timer");
+		const state = this.state.phase === "idle" ? {} : this.state;
+		this.save({ ...state, phase: "working", wake: consumeWake ? undefined : this.state.wake });
+	}
+
+	// Leave Persist enabled for the next direct message without sending a pause instruction.
+	interrupt() {
+		if (!this.run && !this.state.wake) return;
+		this.reset();
+		const phase = canResumeWork(this.state.phase) ? "interrupted" : this.state.phase;
+		this.save({ ...this.state, phase, wake: undefined });
+	}
+
+	private pause(reason?: string) {
 		if (!this.store.enabled || this.state.phase === "paused") return;
 		this.reset();
 		this.pausedFrom = this.state.phase;
@@ -86,36 +102,34 @@ export class Persist {
 		if (reason) this.warn(reason);
 	}
 
+	private get hasWork() {
+		return !!this.run || !!this.state.wake || this.state.phase === "interrupted";
+	}
+
 	workspaceChanged() {
-		this.interrupt("Workspace changed");
+		if (this.hasWork) this.pause("Workspace changed");
 		this.pausedFrom = undefined;
 	}
 
 	cede() {
 		this.pausedFrom = undefined;
-		if (!this.run && !this.state.wake) return;
+		if (!this.hasWork) return;
 		this.reset();
 		this.save({ phase: "idle" });
 	}
 
-	interrupt(reason?: string) {
-		if (this.run || this.state.wake) this.pause(reason);
-	}
-
 	togglePause(ctx: ExtensionContext) {
-		if (this.state.phase !== "paused") {
-			this.pause();
-			return;
-		}
+		const { phase } = this.state;
+		if (phase !== "interrupted" && phase !== "paused") return this.pause();
 		if (!this.ready()) return this.warn("Workspace unavailable");
-		const previous = this.pausedFrom;
+		const previous = phase === "paused" ? this.pausedFrom : phase;
 		this.pausedFrom = undefined;
-		const resume = previous === "working" || previous === "waiting";
+		const resume = canResumeWork(previous);
 		this.save({ ...this.state, phase: resume ? "working" : (previous ?? "idle") });
 		if (resume && ctx.isIdle() && !ctx.hasPendingMessages()) {
 			this.launch("Resume unfinished work within the user's latest instructions. Ask for any outstanding permission.");
 		} else if (resume) {
-			this.begin();
+			this.begin(false);
 		}
 	}
 
@@ -172,7 +186,7 @@ export class Persist {
 	}
 
 	settled(aborted: boolean, ctx: ExtensionContext) {
-		if (aborted || (this.run && this.state.phase === "working")) this.interrupt();
+		if ((this.run || this.state.wake) && (aborted || this.state.phase === "working")) this.pause();
 		this.run = undefined;
 		this.schedule(ctx);
 	}
@@ -216,7 +230,7 @@ export class Persist {
 				display: false,
 				content: content + reminder(this.state),
 			},
-			{ triggerTurn: true, deliverAs: "followUp", onDelivered: () => this.begin(true) },
+			{ triggerTurn: true, deliverAs: "followUp", onDelivered: () => this.delivered() },
 		);
 	}
 }

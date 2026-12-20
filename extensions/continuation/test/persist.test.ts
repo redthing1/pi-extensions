@@ -57,7 +57,13 @@ async function setup(options: { enabled?: boolean; mode?: string; extra?: (pi: E
 	const reviews = () => session.messages.filter((m) => m.role === "custom" && m.customType === "persist.review");
 	const shortcut = () =>
 		session.extensionRunner.getShortcuts({}).get("f8").handler(session.extensionRunner.createContext());
-	return { h, session, api, ui, line: () => line, reviews, shortcut };
+	const interrupt = async () => {
+		await session.extensionRunner.emit({ type: "ui_interrupt" });
+		// The editor aborts without waiting for the streaming request to finish.
+		void session.abort();
+		return answer("");
+	};
+	return { h, session, api, ui, line: () => line, reviews, shortcut, interrupt };
 }
 
 test("bare /persist toggles the branch and status only changes the view", async () => {
@@ -155,8 +161,9 @@ test("requires a visible handoff, takes a real question directly and never resum
 });
 
 test("only delivered interactive prompts arm Persist, including steering during another run", async () => {
-	const { h, session, reviews } = await setup();
+	const { h, session, reviews, line, interrupt } = await setup();
 	h.setResponses([
+		interrupt,
 		answer("scheduled"),
 		answer("rpc"),
 		async () => {
@@ -166,8 +173,10 @@ test("only delivered interactive prompts arm Persist, including steering during 
 		answer("response"),
 		done(),
 	]);
+	await session.prompt("start");
 	await session.sendUserMessage("same");
 	await session.prompt("same", { source: "rpc" });
+	expect(line()).toContain("send to resume");
 	await session.sendUserMessage("same");
 	expect(reviews()).toHaveLength(1);
 	expect(h.getPendingResponseCount()).toBe(0);
@@ -198,6 +207,38 @@ test("an unfinished Goal owns the whole run, then the next direct request can us
 	h.setResponses([answer("ok"), done()]);
 	await session.prompt("next");
 	expect(reviews()).toHaveLength(1);
+});
+
+test("a direct message resumes Goal and charges its first response before continuing", async () => {
+	const { h, session, line, interrupt, reviews } = await setup();
+	h.setResponses([call("create_goal", { objective: "measure", token_budget: 50000 }), interrupt]);
+	await session.prompt("set a goal");
+	await session.prompt("/goal status");
+	h.setResponses([call("get_goal"), answer("scheduled")]);
+	await session.sendUserMessage("scheduled");
+	const before = getToolResult(h, "get_goal").details.goal;
+	expect(before.status).toBe("paused");
+	expect(line()).toContain("send to resume");
+
+	h.setResponses([call("get_goal"), answer("partial"), call("update_goal", { status: "complete" }), answer("done")]);
+	await session.prompt("measure memory first");
+	const after = getToolResult(h, "get_goal").details.goal;
+	expect(after.status).toBe("active");
+	expect(after.tokensUsed).toBeGreaterThan(before.tokensUsed);
+	expect(session.messages.filter((m) => m.role === "custom" && m.customType === "goal.continuation")).toHaveLength(1);
+	expect(reviews()).toHaveLength(0);
+});
+
+test.each(["/goal pause", "/goal budget 1", "restore", "abort"])("Goal stays paused after %s", async (cause) => {
+	const { h, session, line, interrupt } = await setup();
+	const stop = cause === "abort" ? answer("", { stopReason: "aborted" }) : interrupt;
+	h.setResponses([call("create_goal", { objective: "inspect" }), stop, call("get_goal"), answer("ordinary")]);
+	await session.prompt("set a goal");
+	if (cause.startsWith("/")) await session.prompt(cause);
+	if (cause === "restore") await session.extensionRunner.emit({ type: "session_start", reason: "resume" });
+	await session.prompt("side question");
+	expect(line()).toContain("paused");
+	expect(getToolResult(h, "get_goal").details.goal.status).toBe("paused");
 });
 
 test("a scheduled message, a question and a different result leave a valid wait intact", async () => {
@@ -337,6 +378,32 @@ test("abort after a review draft prevents recovery even if the draft commits", a
 	expect(line()).toContain("paused");
 });
 
+test("the first request after Esc has the correction, checkpoint and active Persist tools", async () => {
+	const { h, session, line, reviews, api, interrupt } = await setup();
+	h.setResponses([checkpoint(), interrupt]);
+	await session.prompt("investigate");
+	expect(line()).toContain("send to resume");
+	expect(completionSuppressed(api)).toBe(true);
+	await session.prompt("/persist status");
+	expect(h.faux.state.callCount).toBe(2);
+
+	let request = "";
+	h.setResponses([
+		(context) => {
+			request = JSON.stringify(context.messages);
+			return done("verified");
+		},
+		done(),
+	]);
+	await session.prompt("check memory first");
+	expect(request).toContain("check memory first");
+	expect(request).toContain("Only warm improved");
+	expect(request).not.toContain("Persist is paused");
+	expect(reviews()[0].content).toContain("Only warm improved");
+	expect(getToolResult(h, "yield_turn").isError).toBe(false);
+	expect(completionSuppressed(api)).toBe(false);
+});
+
 test("F8 pauses during work and off cancels an idle timer", async () => {
 	const { h, session, line, shortcut } = await setup();
 	h.setResponses([
@@ -347,6 +414,10 @@ test("F8 pauses during work and off cancels an idle timer", async () => {
 	]);
 	await session.prompt("first");
 	expect(line()).toContain("paused");
+	await session.extensionRunner.emit({ type: "ui_interrupt" });
+	h.setResponses([answer("ordinary")]);
+	await session.prompt("side question");
+	expect(line()).toContain("paused");
 	await session.prompt("/persist off");
 	await session.prompt("/persist on");
 	h.setResponses([call("yield_turn", { reason: "waiting", seconds: 1, next: "check" })]);
@@ -354,7 +425,7 @@ test("F8 pauses during work and off cancels an idle timer", async () => {
 	expect(line()).toContain("waiting");
 	await session.prompt("/persist off");
 	await new Promise((resolve) => setTimeout(resolve, 1100));
-	expect(h.faux.state.callCount).toBe(2);
+	expect(h.faux.state.callCount).toBe(3);
 	expect(line()).toBeUndefined();
 });
 
@@ -454,14 +525,29 @@ test("carries a working checkpoint into the first automatic Horizon request and 
 	expect(JSON.parse(requests[1]).slice(0, prefix.length)).toEqual(prefix);
 });
 
-test("F8 resumes an interrupted task even before a first checkpoint", async () => {
-	const { h, session, shortcut, line } = await setup();
-	h.setResponses([answer("early"), answer("still stopped"), answer("completed"), done()]);
-	await session.prompt("test");
-	expect(line()).toContain("paused");
+async function interruptedWork(owner: string) {
+	const fixture = await setup();
+	const { h, session, interrupt, line } = fixture;
+	h.setResponses(owner === "Goal" ? [call("create_goal", { objective: "verify" }), interrupt] : [interrupt]);
+	await session.prompt("verify");
+	expect(line()).toContain("send to resume");
+	return fixture;
+}
+
+test.each(["Goal", "Persist"])("F8 resumes %s immediately after Esc", async (owner) => {
+	const { h, shortcut, line } = await interruptedWork(owner);
+	h.setResponses(owner === "Goal" ? [call("update_goal", { status: "complete" }), answer("done")] : [answer("done"), done()]);
 	await shortcut();
 	await vi.waitFor(() => expect(h.getPendingResponseCount()).toBe(0));
-	expect(line()).not.toContain("paused");
+	expect(line()).not.toContain("send to resume");
+});
+
+test.each(["Goal", "Persist"])("changing workspace cancels automatic %s resumption", async (owner) => {
+	const { h, session, api, line } = await interruptedWork(owner);
+	createActiveWorkspacePublisher(api, { phase: "ready", workspace: { assertActive() {} } });
+	h.setResponses([answer("ordinary")]);
+	await session.prompt("where am I?");
+	expect(line()).toContain("paused");
 });
 
 test("new steering during review invalidates the old confirmation", async () => {
@@ -542,12 +628,15 @@ test("rings once for confirmed completion and stays quiet while waiting or pause
 	await vi.waitFor(() => expect(rings()).toBe(1));
 });
 
-test("resuming does not turn a reserved choice into permission", async () => {
-	const { h, session, shortcut, line } = await setup();
-	h.setResponses([call("yield_turn", { reason: "needs_user" }, "Approve the dependency?")]);
+test("interrupting a wait and resuming does not turn a reserved choice into permission", async () => {
+	const { h, session, shortcut, line, api } = await setup();
+	registerProducer(api, "job", () => true);
+	h.setResponses([waiting(), call("yield_turn", { reason: "needs_user" }, "Approve the dependency?")]);
+	await session.prompt("measure");
 	await session.prompt("ask first");
+	await session.extensionRunner.emit({ type: "ui_interrupt" });
 	await shortcut();
 	await shortcut();
 	expect(line()).toContain("needs input");
-	expect(h.faux.state.callCount).toBe(1);
+	expect(h.faux.state.callCount).toBe(2);
 });

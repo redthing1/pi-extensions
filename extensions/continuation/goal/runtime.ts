@@ -4,6 +4,7 @@ import { GoalAccounting, type GoalUsageDelta } from "./accounting.js";
 import {
 	accountGoalUsage,
 	blockGoal,
+	budgetExhausted,
 	clearGoalProviderError,
 	completeGoal,
 	createGoal,
@@ -11,6 +12,7 @@ import {
 	markBudgetNoticeSent,
 	pauseGoal,
 	resumeGoal,
+	resumeOnMessage,
 	setGoalBudget,
 } from "./domain.js";
 import { completionBudgetReport, loopStatus, remainingTokens } from "./format.js";
@@ -32,7 +34,7 @@ export class GoalRuntime {
 	private readonly store: GoalStore;
 	private readonly accounting = new GoalAccounting();
 	private continuationQueued = false;
-	private settledOutcome: "error" | "success" | undefined;
+	private settledOutcome: "error" | "success" | "interrupted" | "aborted" | undefined;
 
 	constructor(private readonly pi: ExtensionAPI, private readonly changed: (ctx: ExtensionContext) => void = () => {}) {
 		this.store = new GoalStore(pi);
@@ -77,7 +79,7 @@ export class GoalRuntime {
 		const next = createGoal(objective, tokenBudget);
 		this.resetContinuation();
 		this.commit(next, current ? "replace" : "create", ctx);
-		this.accounting.activateGoal(next);
+		this.accounting.startTurn(next);
 		return { goal: this.displayGoal(), message: `Goal active: ${next.objective}` };
 	}
 
@@ -95,11 +97,23 @@ export class GoalRuntime {
 		return { goal: this.displayGoal(), message: "Goal paused" };
 	}
 
-	pauseAfterInterrupt(ctx: ExtensionContext): GoalMutationResult | undefined {
+	// Keep accounting live until the interrupted turn's final usage has arrived.
+	interrupt(ctx: ExtensionContext): void {
+		if (!ctx.isIdle() && this.loopStatus().enabled) this.settledOutcome = "interrupted";
+	}
+
+	workspaceChanged(ctx: ExtensionContext): void {
 		const goal = this.goal();
-		if (!goal || goal.status !== "active") return undefined;
-		this.changeGoal(ctx, "pause", (current) => pauseGoal(current, "interrupted"));
-		return { goal: this.displayGoal(), message: "Goal paused after interrupt" };
+		if (goal && (goal.status === "active" || goal.pauseReason === "interrupted")) {
+			this.changeGoal(ctx, "pause", (current) => pauseGoal(current));
+		}
+	}
+
+	onUserMessage(ctx: ExtensionContext): void {
+		const goal = this.goal();
+		if (!goal || !resumeOnMessage(goal)) return;
+		// Pi delivered this prompt after turn_start. Charge this turn without launching another.
+		this.accounting.startTurn(this.changeGoal(ctx, "resume", resumeGoal));
 	}
 
 	resume(ctx: ExtensionContext): GoalMutationResult {
@@ -109,9 +123,7 @@ export class GoalRuntime {
 	}
 
 	togglePause(ctx: ExtensionContext): GoalMutationResult {
-		const goal = this.goal();
-		if (goal?.status === "active" && goal.continuationErrorAt === undefined) return this.pause(ctx);
-		return this.resume(ctx);
+		return this.loopStatus().enabled ? this.pause(ctx) : this.resume(ctx);
 	}
 
 	clear(ctx: ExtensionContext): GoalMutationResult {
@@ -157,32 +169,25 @@ export class GoalRuntime {
 		this.changed(ctx);
 	}
 
-	onAgentEnd(messages: AgentMessage[], ctx: ExtensionContext): void {
-		const assistant = lastAssistantMessage(messages);
-		if (assistant?.stopReason === "aborted") {
-			this.pauseAfterInterrupt(ctx);
-			return;
-		}
+	onAgentEnd(messages: AgentMessage[]): void {
+		if (this.settledOutcome === "interrupted") return;
+		const assistant = messages.findLast((message) => message.role === "assistant");
 		if (!assistant) return;
-		this.settledOutcome = assistant.stopReason === "error" ? "error" : "success";
+		const { stopReason } = assistant;
+		this.settledOutcome = stopReason === "error" || stopReason === "aborted" ? stopReason : "success";
 	}
 
 	onAgentSettled(ctx: ExtensionContext, aborted = false): void {
-		if (aborted) {
-			this.resetContinuation();
-			this.pauseAfterInterrupt(ctx);
+		const outcome = this.settledOutcome;
+		if (aborted || outcome === "aborted" || outcome === "interrupted") {
+			if (this.goal()?.status !== "active") return this.resetContinuation();
+			const reason = outcome === "interrupted" ? "interrupted" : undefined;
+			this.changeGoal(ctx, "pause", (goal) => pauseGoal(goal, reason));
 			return;
 		}
-		switch (this.settledOutcome) {
-			case "error":
-				this.settledOutcome = undefined;
-				this.markProviderError(ctx);
-				return;
-			case "success":
-				this.settledOutcome = undefined;
-				this.clearProviderError(ctx);
-				break;
-		}
+		this.settledOutcome = undefined;
+		if (outcome === "error") return this.markProviderError(ctx);
+		if (outcome === "success") this.clearProviderError(ctx);
 		this.maybeContinue(ctx);
 	}
 
@@ -194,8 +199,7 @@ export class GoalRuntime {
 	maybeContinue(ctx: ExtensionContext): void {
 		if (this.continuationQueued || !ctx.isIdle() || ctx.hasPendingMessages()) return;
 		const goal = this.goal();
-		if (!goal) return;
-		if (goal.continuationErrorAt !== undefined) return;
+		if (!goal || goal.continuationErrorAt !== undefined) return;
 		if (goal.status === "budget_limited") {
 			if (goal.budgetNoticeSentAt !== undefined) return;
 			const noticed = markBudgetNoticeSent(goal);
@@ -203,8 +207,7 @@ export class GoalRuntime {
 			this.launch(ctx, GOAL_BUDGET_MESSAGE, budgetLimitPrompt(noticed));
 			return;
 		}
-		if (goal.status !== "active") return;
-		if (goal.tokenBudget !== undefined && goal.tokensUsed >= goal.tokenBudget) return;
+		if (goal.status !== "active" || budgetExhausted(goal)) return;
 		this.launch(ctx, GOAL_CONTINUATION_MESSAGE, continuationPrompt(goal));
 	}
 
@@ -272,12 +275,4 @@ export class GoalRuntime {
 		if (!goal) throw new Error("No goal is currently set.");
 		return goal;
 	}
-}
-
-function lastAssistantMessage(messages: AgentMessage[]): Extract<AgentMessage, { role: "assistant" }> | undefined {
-	for (let index = messages.length - 1; index >= 0; index -= 1) {
-		const message = messages[index];
-		if (message?.role === "assistant") return message;
-	}
-	return undefined;
 }

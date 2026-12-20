@@ -22,8 +22,9 @@ export function registerProducer(pi: Bus, kind: Producer, pending: (id: string) 
 		received(id: string) {
 			pi.events.emit(RECEIVED, { kind, id });
 		},
-		muted() {
-			pi.events.emit(MUTED, kind);
+		muted(source?: "ui_interrupt" | "command") {
+			// Pi delivers the interrupt directly. A second mute could pause the wait first.
+			if (source !== "ui_interrupt") pi.events.emit(MUTED, kind);
 		},
 	};
 }

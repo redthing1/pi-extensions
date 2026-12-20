@@ -1,6 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { Checkpoint, State } from "./policy.ts";
+import { canResumeWork, phases, type Checkpoint, type State } from "./policy.ts";
 
 const MODE = "persist.mode";
 const STATE = "persist.state";
@@ -49,8 +49,7 @@ export class PersistStore {
 			}
 			if (!this.enabled || entry.type !== "custom" || entry.customType !== STATE) continue;
 			const data = entry.data as Partial<State> | undefined;
-			if (!data?.phase || !["idle", "working", "waiting", "paused", "blocked", "needs_user"].includes(data.phase))
-				continue;
+			if (!data?.phase || !phases.includes(data.phase)) continue;
 			this.state = {
 				phase: data.phase,
 				progress: typeof data.progress === "string" ? data.progress : undefined,
@@ -58,7 +57,7 @@ export class PersistStore {
 			};
 		}
 		// A branch never restores live producer handles, timers or an in-flight run.
-		if (this.state.phase === "working" || this.state.phase === "waiting") this.state.phase = "paused";
+		if (canResumeWork(this.state.phase)) this.state.phase = "paused";
 	}
 
 	setEnabled(enabled: boolean) {

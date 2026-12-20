@@ -1,5 +1,9 @@
 # Goal and Persist
 
+An unfinished goal takes precedence over Persist. **Esc** interrupts either
+mode. Send a message to resume with new instructions, or press **F8** to
+continue immediately. A pause set with **F8** lasts across messages.
+
 ## Persist
 
 In the terminal, `/persist` toggles Persist for the current conversation
@@ -10,13 +14,11 @@ stopping. Even a short answer can cost one extra model request. Pi waits
 for job and subagent results without polling the model.
 
 `/persist status` shows or hides progress and the next step above the editor.
-Ctrl+O shows checkpoints and handoffs. F8 pauses or resumes continuation.
-Use the usual interrupt to stop running work.
+Ctrl+O shows checkpoints and handoffs.
 
 ## Goal
 
-An unfinished goal takes precedence over Persist. Set one explicit objective
-with an optional token budget.
+Set one explicit objective with an optional token budget.
 
 ```text
 /goal Implement the new command --budget 80k
@@ -34,7 +36,7 @@ A goal belongs to the current conversation branch.
 | `/goal budget <tokens>`, `/goal budget clear` | Set or remove the budget. |
 | `/goal clear` | Clear the goal. |
 
-Budgets accept values such as `80k` and `1.5m`. F8 pauses or resumes the goal.
+Budgets accept values such as `80k` and `1.5m`.
 Setting a new objective through `/goal <objective>` asks before replacing an
 existing goal.
 

@@ -11,10 +11,15 @@ export interface Checkpoint {
 	next?: string;
 }
 
-export type Phase = "idle" | "working" | "paused" | "needs_user" | "blocked" | "waiting";
+export const phases = ["idle", "working", "interrupted", "paused", "needs_user", "blocked", "waiting"] as const;
+export type Phase = (typeof phases)[number];
 export interface State extends Checkpoint {
 	phase: Phase;
 	wake?: Wake;
+}
+
+export function canResumeWork(phase?: Phase) {
+	return phase === "working" || phase === "waiting" || phase === "interrupted";
 }
 
 type Decision =

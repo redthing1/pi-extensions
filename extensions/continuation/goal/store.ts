@@ -18,6 +18,8 @@ export class GoalStore {
 			const state = parseGoalStateEntry(entry.data);
 			if (state) restored = state.goal;
 		}
+		// Resuming on input belongs to the workspace where the user interrupted.
+		if (restored?.pauseReason === "interrupted") restored.pauseReason = undefined;
 		this.current = restored;
 	}
 

@@ -73,27 +73,27 @@ runtime.onMessageEnd(
 );
 assert.equal(runtime.goal()?.tokensUsed, 17);
 runtime.onTurnEnd(context);
-runtime.onAgentEnd([{ role: "assistant", stopReason: "stop" } as unknown as AgentMessage], context);
+runtime.onAgentEnd([{ role: "assistant", stopReason: "stop" } as unknown as AgentMessage]);
 runtime.onAgentSettled(context);
 assert.equal(sent.length, 2);
 
 runtime.onTurnStart(context);
 const sentBeforeProviderError = sent.length;
-runtime.onAgentEnd([{ role: "assistant", stopReason: "error" } as unknown as AgentMessage], context);
+runtime.onAgentEnd([{ role: "assistant", stopReason: "error" } as unknown as AgentMessage]);
 runtime.onAgentSettled(context);
 assert.equal(runtime.goal()?.status, "active");
 assert.equal(sent.length, sentBeforeProviderError);
 assert.notEqual(runtime.goal()?.continuationErrorAt, undefined);
 assert.equal(runtime.loopStatus().reason, "waiting after provider error");
 
-runtime.onAgentEnd([{ role: "assistant", stopReason: "error" } as unknown as AgentMessage], context);
-runtime.onAgentEnd([{ role: "assistant", stopReason: "stop" } as unknown as AgentMessage], context);
+runtime.onAgentEnd([{ role: "assistant", stopReason: "error" } as unknown as AgentMessage]);
+runtime.onAgentEnd([{ role: "assistant", stopReason: "stop" } as unknown as AgentMessage]);
 runtime.onAgentSettled(context);
 assert.equal(runtime.goal()?.continuationErrorAt, undefined);
 assert.equal(sent.length, sentBeforeProviderError + 1);
 
 runtime.onTurnStart(context);
-runtime.onAgentEnd([{ role: "assistant", stopReason: "error" } as unknown as AgentMessage], context);
+runtime.onAgentEnd([{ role: "assistant", stopReason: "error" } as unknown as AgentMessage]);
 runtime.onAgentSettled(context);
 assert.notEqual(runtime.goal()?.continuationErrorAt, undefined);
 const sentBeforeManualRecovery = sent.length;

@@ -48,7 +48,6 @@ export function goalDetails(goal: Goal): string[] {
 	const lines = [
 		`Status: ${statusValue(goal)}`,
 		`Loop: ${loopStatus(goal).reason}`,
-		...(goal.pauseReason ? [`Pause reason: ${pauseReasonLabel(goal.pauseReason)}`] : []),
 		`Time used: ${formatDuration(goal.timeUsedMs)}`,
 		`Tokens used: ${formatTokens(goal.tokensUsed)}`,
 		`Token budget: ${goal.tokenBudget === undefined ? "none" : formatTokens(goal.tokenBudget)}`,
@@ -56,15 +55,6 @@ export function goalDetails(goal: Goal): string[] {
 		`Updated: ${new Date(goal.updatedAt).toLocaleString()}`,
 	];
 	return lines;
-}
-
-function pauseReasonLabel(reason: NonNullable<Goal["pauseReason"]>): string {
-	switch (reason) {
-		case "interrupted":
-			return "Interrupted";
-		case "user":
-			return "User";
-	}
 }
 
 function wrapPlain(input: string, width: number): string[] {

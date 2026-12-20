@@ -1,3 +1,4 @@
+import { resumeOnMessage } from "./domain.js";
 import type { Goal, GoalLoopStatus } from "./types.js";
 
 const TOKEN_SUFFIXES = [
@@ -91,12 +92,8 @@ export function loopStatus(goal: Goal | null, queued = false): GoalLoopStatus {
 }
 
 function pauseReasonLabel(goal: Goal): string {
-	switch (goal.pauseReason) {
-		case "interrupted":
-			return "paused after interrupt";
-		default:
-			return "paused by user";
-	}
+	if (resumeOnMessage(goal)) return "resumes on the next user message";
+	return goal.pauseReason === "user" ? "paused by user" : "paused";
 }
 
 export function goalSummary(goal: Goal | null): string {
@@ -107,7 +104,7 @@ export function goalSummary(goal: Goal | null): string {
 	} else if (goal.tokensUsed > 0) {
 		parts.push(`Tokens: ${formatTokens(goal.tokensUsed)}`);
 	}
-	if (goal.continuationErrorAt !== undefined) parts.push("Loop: waiting after provider error");
+	if (goal.status === "paused" || goal.continuationErrorAt !== undefined) parts.push(`Loop: ${loopStatus(goal).reason}`);
 	return parts.join("\n");
 }
 

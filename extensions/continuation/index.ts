@@ -35,7 +35,7 @@ export default function continuation(pi: ExtensionAPI) {
 		if (event.newLeafId !== event.oldLeafId) controller.restore(ctx);
 	});
 	pi.on("session_shutdown", (_event, ctx) => controller.shutdown(ctx));
-	pi.on("ui_interrupt", () => persist.interrupt());
+	pi.on("ui_interrupt", (_event, ctx) => controller.interrupt(ctx));
 	pi.on("ui_prompt_start", (_event, ctx) => persist.prompt(true, ctx));
 	pi.on("ui_prompt_end", (_event, ctx) => persist.prompt(false, ctx));
 	pi.on("session_compact", ({ compactionEntry }) => persist.store.compacted(Date.parse(compactionEntry.timestamp)));
@@ -44,8 +44,8 @@ export default function continuation(pi: ExtensionAPI) {
 		return messages && { messages };
 	});
 	pi.on("before_agent_start", (_event, ctx) => controller.start(ctx));
-	pi.on("message_start", (event) => {
-		if (event.source === "interactive") persist.begin();
+	pi.on("message_start", (event, ctx) => {
+		if (event.source === "interactive") controller.userMessage(ctx);
 	});
 	pi.on("turn_start", (_event, ctx) => {
 		view.inTurn = true;
@@ -57,7 +57,7 @@ export default function continuation(pi: ExtensionAPI) {
 		goal.onTurnEnd(ctx);
 		persist.turn(event);
 	});
-	pi.on("agent_end", (event, ctx) => goal.onAgentEnd(event.messages, ctx));
+	pi.on("agent_end", (event) => goal.onAgentEnd(event.messages));
 	pi.on("agent_before_settle", (event, ctx) => persist.beforeSettle(event, ctx));
 	pi.on("agent_settled", (event, ctx) => controller.settled(ctx, event.aborted));
 }

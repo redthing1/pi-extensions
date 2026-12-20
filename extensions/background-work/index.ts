@@ -243,18 +243,18 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 		};
 	});
 
-	function interrupt() {
+	function interrupt(source?: "ui_interrupt" | "command") {
 		clearTimeout(deliveryTimer);
 		stopped = true;
-		delivery.muted();
+		delivery.muted(source);
 		return jobs.mute();
 	}
-	function mute(context: ExtensionContext, explicit = false) {
-		const count = interrupt();
+	function mute(context: ExtensionContext, source: "ui_interrupt" | "command") {
+		const count = interrupt(source);
 		if (count) context.ui.notify("Automatic updates off · background work continues", "info");
-		else if (explicit) context.ui.notify("No background work with automatic updates enabled.", "info");
+		else if (source === "command") context.ui.notify("No background work with automatic updates enabled.", "info");
 	}
-	pi.on("ui_interrupt", (_event, context) => mute(context));
+	pi.on("ui_interrupt", (event, context) => mute(context, event.type));
 
 	function withBackground(shell: ShellTool) {
 		const enabled = ctx?.mode === "tui";
@@ -351,7 +351,7 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 				? [{ value: "mute", label: "mute — disable automatic updates; keep work running" }]
 				: null,
 		handler: async (args, context) => {
-			if (args.trim() === "mute") mute(context, true);
+			if (args.trim() === "mute") mute(context, "command");
 			else if (!args.trim()) promoteCommand(context);
 			else context.ui.notify("Usage: /background [mute]", "info");
 		},

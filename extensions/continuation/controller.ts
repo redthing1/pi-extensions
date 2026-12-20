@@ -12,13 +12,13 @@ export class Controller {
 	private ctx?: ExtensionContext;
 	private workspace: WorkspaceAccess = { kind: "local" };
 	// Once claimed, the tail of this run stays with Goal even after completion.
-	private owner?: "open" | "goal";
+	private run?: "open" | "goal";
 
 	constructor(private readonly pi: ExtensionAPI) {
 		this.goal = new GoalRuntime(pi, () => this.goalChanged());
 		this.persist = new Persist(
 			pi,
-			() => this.ready(),
+			() => this.owner === this.persist && this.ready(),
 			() => this.render(),
 			(reason) => {
 				this.ctx?.ui.notify("persist · " + reason, "warning");
@@ -31,23 +31,23 @@ export class Controller {
 				previous.kind !== access.kind ||
 				(previous.kind === "ready" && access.kind === "ready" && previous.workspace !== access.workspace)
 			) {
-				this.persist.workspaceChanged();
-				if (previous.kind === "ready" && this.ctx) this.goal.pauseAfterInterrupt(this.ctx);
+				if (this.ctx) this.owner?.workspaceChanged(this.ctx);
 			}
 		});
 		suppressCompletionWhen(pi, () => {
-			if (this.ownsGoal()) return true;
-			return this.persist.store.enabled && this.persist.state.phase !== "idle";
+			const owner = this.owner;
+			return owner === this.goal || (owner === this.persist && owner.state.phase !== "idle");
 		});
 	}
 
-	private ownsGoal() {
+	private get owner() {
 		const goal = this.goal.goal();
-		return this.owner === "goal" || (!!goal && goal.status !== "complete");
+		if (this.run === "goal" || (goal && goal.status !== "complete")) return this.goal;
+		return this.persist.store.enabled ? this.persist : undefined;
 	}
 
 	private ready() {
-		if (this.ctx?.mode !== "tui" || this.ownsGoal() || this.workspace.kind === "unavailable") return false;
+		if (this.ctx?.mode !== "tui" || this.workspace.kind === "unavailable") return false;
 		try {
 			if (this.workspace.kind === "ready") this.workspace.workspace.assertActive();
 			return true;
@@ -57,7 +57,7 @@ export class Controller {
 	}
 
 	restore(ctx: ExtensionContext) {
-		this.owner = undefined;
+		this.run = undefined;
 		this.ctx = ctx;
 		this.view.clear(ctx);
 		this.persist.reset();
@@ -75,19 +75,27 @@ export class Controller {
 
 	start(ctx: ExtensionContext) {
 		this.ctx = ctx;
-		this.owner = this.ownsGoal() ? "goal" : "open";
+		this.run = this.owner === this.goal ? "goal" : "open";
+	}
+
+	interrupt(ctx: ExtensionContext) {
+		this.owner?.interrupt(ctx);
+	}
+
+	userMessage(ctx: ExtensionContext) {
+		if (!ctx.signal?.aborted && this.ready()) this.owner?.onUserMessage(ctx);
 	}
 
 	settled(ctx: ExtensionContext, aborted: boolean) {
-		this.owner = undefined;
+		this.run = undefined;
 		this.persist.settled(aborted, ctx);
 		this.goal.onAgentSettled(ctx, aborted);
 		this.render();
 	}
 
 	private goalChanged() {
-		if (this.ownsGoal()) {
-			if (this.owner) this.owner = "goal";
+		if (this.owner === this.goal) {
+			if (this.run) this.run = "goal";
 			this.persist.cede();
 		}
 		this.render();
@@ -97,7 +105,7 @@ export class Controller {
 		if (ctx.mode !== "tui") return ctx.ui.notify("Persist requires the terminal UI.", "warning");
 		if (args === "status") {
 			if (!this.persist.store.enabled) return ctx.ui.notify("persist · off", "info");
-			if (this.ownsGoal()) return ctx.ui.notify("persist · available after goal", "info");
+			if (this.owner === this.goal) return ctx.ui.notify("persist · available after goal", "info");
 			this.view.expanded = !this.view.expanded;
 			return this.render();
 		}
@@ -109,26 +117,23 @@ export class Controller {
 		}
 		if (!enabled) this.view.expanded = false;
 		this.persist.setEnabled(enabled);
-		if (this.ownsGoal()) ctx.ui.notify(enabled ? "persist · available after goal" : "persist · off", "info");
+		if (this.owner === this.goal) ctx.ui.notify(enabled ? "persist · available after goal" : "persist · off", "info");
 	}
 
 	toggle(ctx: ExtensionContext) {
-		if (this.ownsGoal()) {
-			try {
-				ctx.ui.notify(this.goal.togglePause(ctx).message, "info");
-			} catch (error) {
-				ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
-			}
-		} else if (this.persist.store.enabled) {
-			this.persist.togglePause(ctx);
-		} else {
-			ctx.ui.notify("No active goal · persist off", "info");
+		const owner = this.owner;
+		if (!owner) return ctx.ui.notify("No active goal · persist off", "info");
+		try {
+			const result = owner.togglePause(ctx);
+			if (result) ctx.ui.notify(result.message, "info");
+		} catch (error) {
+			ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
 		}
 	}
 
 	private render() {
 		if (!this.ctx) return;
-		const state = !this.ownsGoal() && this.persist.store.enabled ? this.persist.state : undefined;
+		const state = this.owner === this.persist ? this.persist.state : undefined;
 		this.view.update(this.ctx, this.goal.displayGoal(), state, this.persist.reviewing, () => this.render());
 	}
 }

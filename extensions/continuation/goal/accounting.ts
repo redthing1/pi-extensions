@@ -14,10 +14,6 @@ export class GoalAccounting {
 		this.activeTurn = goal?.status === "active" ? { goalId: goal.id, startedAt: Date.now() } : undefined;
 	}
 
-	activateGoal(goal: Goal): void {
-		this.activeTurn = { goalId: goal.id, startedAt: Date.now() };
-	}
-
 	flush(goal: Goal | null): GoalUsageDelta | undefined {
 		if (!this.activeTurn || !goal || goal.status !== "active" || goal.id !== this.activeTurn.goalId) {
 			this.activeTurn = undefined;

@@ -5,6 +5,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { initTheme, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import background from "../../../extensions/background-work/index.ts";
 import { MonitorEvents } from "../../../extensions/background-work/monitor.ts";
+import continuation from "../../../extensions/continuation/index.ts";
 
 const { createHarness, createTestUiContext, getMessageText, getToolResult } = await import(
 	pathToFileURL(join(process.env.PI_BACKGROUND_CHECKOUT!, "packages/coding-agent/test/suite/harness.ts")).href
@@ -250,6 +251,25 @@ test("explicit interruption discards pending events and stays quiet on a new top
 	await h.session.prompt("Inspect the old watcher.");
 	expect(getMessageText(getToolResult(h, "background_status"))).toContain("later");
 	expect(notices(h)).toHaveLength(0);
+});
+
+test("interrupting a wait silences the job and leaves Persist ready for the next prompt", async () => {
+	const fixture = await setup(continuation);
+	const { h } = fixture;
+	h.setResponses([
+		call("monitor", { command: "synthetic watcher" }),
+		call("yield_turn", { reason: "waiting", job: "1", next: "Inspect results" }),
+		answer("New topic."),
+		call("yield_turn", { reason: "done" }),
+	]);
+	await h.session.prompt("/persist on");
+	await h.session.prompt("Watch.");
+	await h.session.extensionRunner.emit({ type: "ui_interrupt" });
+	await fixture.finish();
+	expect(h.faux.state.callCount).toBe(2);
+	await h.session.prompt("Change topic.");
+	expect(notices(h)).toHaveLength(0);
+	expect(h.getPendingResponseCount()).toBe(0);
 });
 
 test.each(["interrupt", "command"])(

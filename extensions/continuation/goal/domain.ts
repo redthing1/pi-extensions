@@ -15,32 +15,40 @@ export function createGoal(objective: string, tokenBudget: number | undefined, n
 	};
 }
 
-export function pauseGoal(goal: Goal, reason: GoalPauseReason, now = Date.now()): Goal {
+export function pauseGoal(goal: Goal, reason?: GoalPauseReason, now = Date.now()): Goal {
 	if (goal.status === "complete") throw new Error("Cannot pause a complete goal.");
 	return transition(goal, { status: "paused", pauseReason: reason }, now);
 }
 
+export function budgetExhausted(goal: Goal): boolean {
+	return goal.tokenBudget !== undefined && goal.tokensUsed >= goal.tokenBudget;
+}
+
+export function resumeOnMessage(goal: Goal): boolean {
+	return goal.status === "paused" && goal.pauseReason === "interrupted" && !budgetExhausted(goal);
+}
+
 export function resumeGoal(goal: Goal, now = Date.now()): Goal {
 	if (goal.status === "complete") throw new Error("Cannot resume a complete goal. Replace it with a new goal instead.");
-	if (goal.tokenBudget !== undefined && goal.tokensUsed >= goal.tokenBudget) {
+	if (budgetExhausted(goal)) {
 		throw new Error("Cannot resume: token budget is already exhausted. Raise or clear the budget first.");
 	}
 	return transition(goal, { status: "active", pauseReason: undefined, continuationErrorAt: undefined }, now);
 }
 
 export function setGoalBudget(goal: Goal, tokenBudget: number | undefined, now = Date.now()): Goal {
-	const budget = validateBudget(tokenBudget);
-	if (goal.status === "active" && budget !== undefined && goal.tokensUsed >= budget) {
-		return transition(goal, { tokenBudget: budget, status: "budget_limited", budgetLimitedAt: now }, now);
+	return applyBudget(transition(goal, { tokenBudget: validateBudget(tokenBudget) }, now));
+}
+
+function applyBudget(goal: Goal): Goal {
+	const exhausted = budgetExhausted(goal);
+	if (goal.status === "active" && exhausted) {
+		return { ...goal, status: "budget_limited", budgetLimitedAt: goal.updatedAt };
 	}
-	if (goal.status === "budget_limited" && (budget === undefined || goal.tokensUsed < budget)) {
-		return transition(
-			goal,
-			{ tokenBudget: budget, status: "paused", pauseReason: "user", budgetLimitedAt: undefined, budgetNoticeSentAt: undefined },
-			now,
-		);
+	if (goal.status === "budget_limited" && !exhausted) {
+		return { ...goal, status: "paused", pauseReason: "user", budgetLimitedAt: undefined, budgetNoticeSentAt: undefined };
 	}
-	return transition(goal, { tokenBudget: budget }, now);
+	return goal;
 }
 
 export function completeGoal(goal: Goal, now = Date.now()): Goal {
@@ -63,16 +71,12 @@ export function clearGoalProviderError(goal: Goal, now = Date.now()): Goal {
 
 export function accountGoalUsage(goal: Goal, timeDeltaMs: number, tokenDelta: number, now = Date.now()): Goal {
 	if (goal.status !== "active") return goal;
-	const next = {
+	return applyBudget({
 		...goal,
 		timeUsedMs: goal.timeUsedMs + Math.max(0, Math.floor(timeDeltaMs)),
 		tokensUsed: goal.tokensUsed + Math.max(0, Math.floor(tokenDelta)),
 		updatedAt: now,
-	};
-	if (next.tokenBudget !== undefined && next.tokensUsed >= next.tokenBudget) {
-		return { ...next, status: "budget_limited", budgetLimitedAt: now };
-	}
-	return next;
+	});
 }
 
 export function markBudgetNoticeSent(goal: Goal, now = Date.now()): Goal {
