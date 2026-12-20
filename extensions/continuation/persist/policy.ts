@@ -28,11 +28,8 @@ type Decision =
 	| { action: "accept"; state: State }
 	| { action: "defer" };
 
-const MAX_REVIEWS = 3;
-
 // One outer request, including Pi's retries, queue drains and review passes.
 export class Run {
-	private reviews = 0;
 	private stop?: Proposal | "ordinary" | "invalid";
 	private answered = false;
 	reviewing = false;
@@ -80,7 +77,6 @@ export class Run {
 	}
 
 	reviewCommitted() {
-		this.reviews++;
 		this.reviewing = true;
 		this.stop = undefined;
 	}
@@ -123,12 +119,7 @@ export class Run {
 				}
 			}
 		}
-		if (this.reviewing || this.reviews >= MAX_REVIEWS) {
-			return {
-				action: "pause",
-				reason: issue ?? (this.reviewing ? "No confirmation after review" : "Review limit reached"),
-			};
-		}
+		if (this.reviewing) return { action: "pause", reason: issue ?? "No confirmation after review" };
 		return { action: "review", issue };
 	}
 }

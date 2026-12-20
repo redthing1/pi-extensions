@@ -139,12 +139,14 @@ test("a second unexplained stop pauses and a checkpoint cannot buy another revie
 	expect(reviews()).toHaveLength(2);
 });
 
-test("caps reviews after three rounds even with intervening work", async () => {
-	const { h, session, reviews, line } = await setup();
-	h.setResponses([answer("first"), ...Array.from({ length: 3 }, () => [call("get_goal"), answer("more")]).flat()]);
+test("fresh work keeps renewing review until the model confirms completion", async () => {
+	const { h, session, reviews, api } = await setup();
+	const rounds = Array.from({ length: 5 }, () => [call("get_goal"), answer("checked")]);
+	h.setResponses([answer("first"), ...rounds.flat(), done()]);
 	await session.prompt("investigate");
-	expect(reviews()).toHaveLength(3);
-	expect(line()).toContain("paused");
+	expect(reviews()).toHaveLength(1 + rounds.length);
+	expect(h.getPendingResponseCount()).toBe(0);
+	expect(completionSuppressed(api)).toBe(false);
 });
 
 test("requires a visible handoff, takes a real question directly and never resumes on its own", async () => {
