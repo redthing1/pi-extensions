@@ -12,7 +12,7 @@ import { APPLY_PATCH_EFFECTS, createApplyPatchEffectAnalyzer } from "./tool-effe
 import { bindWorkspace } from "./workspace.ts";
 
 const name = "apply_patch";
-const parameters = Type.Object({ input: Type.String({ description: "Complete patch text" }) }, { additionalProperties: false });
+const parameters = Type.Object({ input: Type.String({ description: "Complete patch text, including file headers." }) }, { additionalProperties: false });
 
 export default function (pi: ExtensionAPI) {
 	publishToolEffectAnalyzer(pi, createApplyPatchEffectAnalyzer(name));
@@ -36,12 +36,13 @@ export default function (pi: ExtensionAPI) {
 		name,
 		label: name,
 		description: [
-			"Apply coordinated text changes. Start with *** Begin Patch and finish with *** End Patch, each on its own line.",
-			"Use *** Add File: path with + lines, *** Delete File: path, or *** Update File: path with optional *** Move to: path followed by @@ hunks.",
-			"Prefix each hunk line with a space for unchanged context, - to remove or + to add. Match exact, unique original lines in file order.",
-			"@@ text searches after that exact line. *** End of File anchors the final hunk. A hunk containing only additions appends.",
-			"Group hunks under one header per file. New paths must be absent. All changes are checked before writing. A write failure stops subsequent changes without rolling back earlier ones.",
-		].join(" "),
+			"Apply coordinated text changes. Use one header per file.",
+			"*** Begin Patch\n*** Update File: settings.ini\n@@\n [server]\n-port=80\n+port=8080\n*** End Patch",
+			"Separate hunks with @@. Prefix unchanged lines with a space, removals with - and additions with +. A blank line matches an empty line.",
+			"Match exact original lines in order. A context-only hunk or @@ text locates a later edit. Additions alone append. *** End of File anchors the final hunk.",
+			"Use *** Add File: path with + lines, *** Delete File: path, or *** Move to: path immediately after an update header. New paths must be absent.",
+			"Pi checks the whole patch first. If a write fails, re-read affected files before retrying.",
+		].join("\n"),
 		promptSnippet: "Check and apply related changes across files together",
 		promptGuidelines: ["Use apply_patch for coordinated changes. Include enough adjacent context to identify each hunk uniquely."],
 		parameters,

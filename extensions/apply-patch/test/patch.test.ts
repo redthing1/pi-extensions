@@ -31,9 +31,34 @@ describe("patch language", () => {
 	])("rejects malformed or excessive inputs", input => {
 		expect(() => parsePatch(input)).toThrow();
 	});
+	it("uses a context-only block to narrow later matches without skipping stale or ambiguous context", () => {
+		const source = "[alpha]\nlimit=8\n[beta]\nother\nlimit=8\n";
+		const edit = ["@@", "-limit=8", "+limit=16"];
+		expect(apply(source, "@@", " [beta]", ...edit)).toBe("[alpha]\nlimit=8\n[beta]\nother\nlimit=16\n");
+		expect(() => apply(source, "@@", " [gone]", ...edit)).toThrow(/did not match/);
+		expect(() => apply(source, " limit=8", ...edit)).toThrow(/multiple/);
+		expect(() => apply(source, ...edit, "@@", " [beta]")).toThrow(/multiple/);
+	});
+	it("treats a bare blank as exact empty context and permits an implicit first hunk", () => {
+		const source = "before\r\n\r\nold\nend";
+		for (const blank of ["", " "]) {
+			expect(apply(source, " before", blank, "-old", "+new", "@@", "-end", "+last"))
+				.toBe("before\r\n\r\nnew\nlast");
+		}
+		expect(() => apply("before\nold\n", "@@", " before", "", "-old", "+new")).toThrow(/did not match/);
+		expect(apply("before\n \nold\n", "@@", " before", "  ", "-old", "+new")).toBe("before\n \nnew\n");
+	});
+	it("distinguishes bad prefixes, empty blocks, misplaced EOF and updates without edits", () => {
+		const parse = (...lines: string[]) => parsePatch(patch("*** Update File: a", ...lines));
+		expect(() => parse("@@", "bad", "-x", "+y")).toThrow(/line 4: a: .*prefix/i);
+		expect(() => parse("@@", "@@ title", "-x")).toThrow(/line 3: a: .*empty/i);
+		expect(() => parse("-x", "*** End of File", "@@", "+y")).toThrow(/line 5: a: .*end of file/i);
+		expect(() => parse("@@", " context", "@@", " still context")).toThrow(/a: .*no edits/i);
+		expect(() => apply("same\n", "-same", "+same")).toThrow(/no change/);
+	});
 	it("reports only real targets to Safety, including moves", () => {
 		const input = patch("*** Add File: file with spaces", "+*** Delete File: not-a-path",
-			"*** Update File: a", "*** Move to: b", "@@", "-one", "+two", "*** Delete File: c");
+			"*** Update File: a", "*** Move to: b", " *** Delete File: context", "", "@@", "-one", "+two", "*** Delete File: c");
 		const analyzer = createApplyPatchEffectAnalyzer("apply_patch");
 		const paths = analyzer.analyze({ input }, { cwd: "/" }).pathReferences;
 		expect(paths).toEqual(["file with spaces", "a", "b", "c"].map(path => ({ path, operation: "write" })));
@@ -90,7 +115,8 @@ describe("workspace edits", () => {
 		await symlink(file("a"), file("alias"));
 		await writeFile(file("binary"), Buffer.from([0xff]));
 		for (const bad of [
-			update("b", "miss", "new"), update("./a", "one", "second"), update("alias", "one", "new"),
+			update("b", "miss", "new"), "*** Update File: b\n@@\n stale\n@@\n-two\n+new",
+			update("./a", "one", "second"), update("alias", "one", "new"),
 			"*** Delete File: binary", "*** Delete File: missing", "*** Add File: b\n+bad",
 			"*** Update File: b\n*** Move to: a\n@@\n-two\n+three", "*** Add File: sub\n+bad",
 		]) {

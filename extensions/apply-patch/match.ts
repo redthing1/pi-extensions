@@ -96,7 +96,6 @@ export function applyHunks(original: string, hunks: Hunk[]): { content: string; 
 				rows.line(line[0], ++cursor, text);
 			}
 		}
-		if (hunk.eof && number !== hunks.length - 1) throw error("must be last after an EOF marker.");
 	}
 	while (cursor < source.length) output.push(source[cursor++]);
 	const unterminated = source.at(-1)?.ending === "";

@@ -14,14 +14,15 @@ export function targets(change: Change): string[] {
 	return change.kind === "update" && change.moveTo ? [change.path, change.moveTo] : [change.path];
 }
 
-// Providers that support grammar sampling receive the same language as the function tool.
+// Sampling constrains the syntax. The parser also checks for an edit in each update.
 export const patchGrammar = String.raw`start: "*** Begin Patch" LF operation+ "*** End Patch" LF?
 operation: add | remove | update
 add: "*** Add File: " path LF (/\+[^\n]*/ LF)+
 remove: "*** Delete File: " path LF
-update: "*** Update File: " path LF move? hunk+
+update: "*** Update File: " path LF move? marker? body (marker body)* ("*** End of File" LF)?
 move: "*** Move to: " path LF
-hunk: "@@" (" " /[^\n]+/)? LF (/[ +\-][^\n]*/ LF)+ ("*** End of File" LF)?
+marker: "@@" (" " /[^\n]+/)? LF
+body: (/[ +\-][^\n]*/ LF | LF)+
 path: /[^\n]+/
 %import common.LF`;
 
@@ -37,8 +38,8 @@ export function parsePatch(input: unknown): Change[] {
 	if (lines.length > MAX_LINES) throw new Error("Too many patch lines.");
 	if (lines.at(-1) === "") lines.pop();
 	let at = 0;
-	const fail = (message: string): never => {
-		throw new Error(`Patch line ${at + 1}: ${message}`);
+	const fail = (message: string, line = at + 1): never => {
+		throw new Error(`Patch line ${line}: ${message}`);
 	};
 	const pathAfter = (prefix: string) => {
 		const path = lines[at].slice(prefix.length);
@@ -46,6 +47,36 @@ export function parsePatch(input: unknown): Change[] {
 		if (/^\$(?:HOME|\{HOME\})(?:\/|$)/.test(path)) fail("Use ~/ for home-relative paths.");
 		at++;
 		return path;
+	};
+	const readHunks = (path: string): Hunk[] => {
+		const inUpdate = () => at < lines.length && !lines[at].startsWith("*** ");
+		const atMarker = () => /^@@(?: |$)/.test(lines[at]);
+		const hunks: Hunk[] = [];
+		let edited = false;
+		while (inUpdate()) {
+			const line = at + 1;
+			const anchor = atMarker() ? lines[at++].slice(3) : undefined;
+			const body: string[] = [];
+			while (inUpdate() && !atMarker()) {
+				const value = lines[at];
+				if (value.startsWith("+") || value.startsWith("-")) edited = true;
+				else if (value && !value.startsWith(" ")) {
+					fail(`${path}: prefix context with a space, additions with + and removals with -.`);
+				}
+				body.push(value || " ");
+				at++;
+			}
+			if (!body.length) fail(`${path}: empty @@ block. Include context or changes before the next marker.`, line);
+			const eof = lines[at] === "*** End of File";
+			hunks.push({ line, anchor: anchor || undefined, lines: body, eof });
+			if (eof) {
+				at++;
+				if (inUpdate()) fail(`${path}: *** End of File must follow the last hunk.`);
+				break;
+			}
+		}
+		if (!edited) fail(`${path}: update has no edits. Include a + or - in column one.`, hunks[0]?.line);
+		return hunks;
 	};
 	if (lines[at] !== "*** Begin Patch") fail("Expected *** Begin Patch.");
 	at++;
@@ -65,20 +96,7 @@ export function parsePatch(input: unknown): Change[] {
 		} else if (header.startsWith("*** Update File: ")) {
 			const path = pathAfter("*** Update File: ");
 			const moveTo = lines[at]?.startsWith("*** Move to: ") ? pathAfter("*** Move to: ") : undefined;
-			const hunks: Hunk[] = [];
-			while (lines[at] === "@@" || lines[at]?.startsWith("@@ ")) {
-				const line = at + 1;
-				const anchor = lines[at++].slice(3);
-				const start = at;
-				while (at < lines.length && /^[ +\-]/.test(lines[at])) at++;
-				const body = lines.slice(start, at);
-				if (!body.some(value => value[0] !== " ")) fail(`${path}: expected + or - lines in hunk.`);
-				const eof = lines[at] === "*** End of File";
-				if (eof) at++;
-				hunks.push({ line, anchor: anchor || undefined, lines: body, eof });
-			}
-			if (!hunks.length) fail(`${path}: expected an @@ hunk.`);
-			changes.push({ kind: "update", path, moveTo, hunks });
+			changes.push({ kind: "update", path, moveTo, hunks: readHunks(path) });
 		} else {
 			fail("Expected an Add File, Update File or Delete File header.");
 		}
