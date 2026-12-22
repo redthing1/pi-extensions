@@ -1,4 +1,4 @@
-import { keyHint, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { formatCommandLines, keyHint, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	Container,
 	Text,
@@ -39,6 +39,25 @@ export function isBackgroundDetails(value: unknown): value is BackgroundDetails 
 	return typeof value === "object" && value !== null && "backgroundWork" in value;
 }
 
+function jobHeading(job: JobView, theme: Theme) {
+	return {
+		title: theme.fg("toolTitle", theme.bold(job.monitor ? "Monitor" : "Background")),
+		identity: theme.fg("dim", `#${safeTerminalLabel(job.id)}`),
+		muted: !job.wake && job.state !== "stopped" ? theme.fg("dim", " · updates off") : "",
+	};
+}
+
+export function renderJobCommand(command: string, expanded: boolean, theme: Theme, job?: JobView) {
+	const heading = job && jobHeading(job, theme);
+	const label = heading ? `${heading.title} ${heading.identity} ` : theme.fg("toolTitle", theme.bold("Monitor"));
+	return {
+		replacesCall: !!job,
+		invalidate() {},
+		render: (width: number) =>
+			formatCommandLines(command, width, { label, expanded, status: heading?.muted, indent: 2 }),
+	};
+}
+
 export function jobView(job: Job): JobView {
 	const { id, label, state, exitCode, preview, diagnostic, fullOutputPath, wake } = job;
 	return {
@@ -64,25 +83,27 @@ export function renderJobs(
 	details: BackgroundDetails,
 	expanded: boolean,
 	theme: Theme,
-	selectedId?: string,
+	args?: unknown,
 ): Component {
 	const { jobs, receipt, overview, omitted = 0 } = details.backgroundWork;
-	const container = new Container();
+	const { id, command } = (args ?? {}) as { id?: unknown; command?: unknown };
 	if (!jobs.length) return new Text(theme.fg("muted", "no outstanding background work"), 0, 0);
+	if (receipt === "started") {
+		const job = jobs[0];
+		return renderJobCommand(typeof command === "string" ? command : job.label, expanded, theme, job);
+	}
+	const container = new Container();
 	const shown = expanded ? jobs : jobs.slice(0, 6);
 	for (const job of shown) {
-		const selected = selectedId === job.id;
+		const selected = id === job.id;
+		const { title, identity, muted } = jobHeading(job, theme);
 		const state = job.event
 			? "update"
-			: receipt === "started"
-				? job.monitor
-					? "watching"
-					: "running in background"
-				: receipt
-					? (waitNotices[receipt]?.label?.toLowerCase() ?? stateLabels[job.state])
-					: job.monitor && job.state === "running"
-						? "monitoring"
-						: stateLabels[job.state];
+			: receipt
+				? waitNotices[receipt].label.toLowerCase()
+				: job.monitor && job.state === "running"
+					? "monitoring"
+					: stateLabels[job.state];
 		const color =
 			receipt || job.event
 				? "accent"
@@ -92,26 +113,23 @@ export function renderJobs(
 						? "success"
 						: "muted";
 		const glyph = receipt ? "↳" : job.state === "failed" ? "✗" : job.state === "finished" ? "✓" : "•";
-		const suffix = job.exitCode !== undefined && job.exitCode !== 0 ? ` · exit ${job.exitCode}` : "";
-		const identity = theme.fg("dim", `#${safeTerminalLabel(job.id)}`);
+		const exit = job.exitCode ? theme.fg("dim", ` · exit ${job.exitCode}`) : "";
 		if (overview) {
 			container.addChild(
 				new TruncatedText(
-					`${identity}  ${theme.fg(color, state)}${theme.fg("dim", `${suffix} · ${safeTerminalLabel(job.label)}`)}`,
+					`${identity}  ${theme.fg(color, state)}${exit}${muted}${theme.fg("dim", ` · ${safeTerminalLabel(job.label)}`)}`,
 				),
 			);
 		} else {
 			const heading = receipt
 				? `${theme.fg(color, glyph)} ${theme.fg("muted", state)}${selected ? "" : ` ${theme.fg("dim", "·")} ${identity}`}`
-				: `${theme.fg(color, glyph)} ${theme.fg("toolTitle", theme.bold(job.monitor ? "Monitor" : "Background"))}${selected ? " " : ` ${identity}${theme.fg("dim", " · ")}`}${theme.fg(color, state)}${theme.fg("dim", suffix)}`;
-			container.addChild(new Text(heading, receipt || selected ? 2 : 0, 0));
+				: `${theme.fg(color, glyph)} ${title}${selected ? " " : ` ${identity}${theme.fg("dim", " · ")}`}${theme.fg(color, state)}${exit}`;
+			container.addChild(new Text(heading + muted, receipt || selected ? 2 : 0, 0));
 		}
 		if (expanded) {
 			const command = theme.fg("dim", `$ ${safeTerminalLabel(job.label)}`);
 			container.addChild(new Text(command, 2, 0));
 		}
-		if (!job.wake && job.state !== "stopped")
-			container.addChild(new Text(theme.fg("dim", "automatic updates off"), 2, 0));
 		if (!receipt && (!overview || expanded) && (job.preview.trim() || job.fullOutputPath))
 			container.addChild(outputPreview(job.preview, expanded, theme, false, job.fullOutputPath, selected ? 4 : 2));
 		if (!receipt && (!overview || expanded) && job.diagnostic)

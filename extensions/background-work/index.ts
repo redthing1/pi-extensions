@@ -3,7 +3,6 @@ import {
 	defineTool,
 	startToolTimer,
 	toolTimerText,
-	renderShellCommand,
 	type ExtensionAPI,
 	type ExtensionContext,
 	type ToolRenderers,
@@ -34,6 +33,7 @@ import {
 	jobView,
 	renderCall,
 	renderJobs,
+	renderJobCommand,
 	renderText,
 	type BackgroundDetails,
 } from "./render.ts";
@@ -264,7 +264,7 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 				if (isBackgroundDetails(result.details)) {
 					// Settle the native renderer's streaming state before replacing its final view.
 					shell.renderResult?.({ content: [], details: undefined }, options, theme, context);
-					return renderJobs(result.details, options.expanded, theme);
+					return renderJobs(result.details, options.expanded, theme, context.args);
 				}
 				return (
 					shell.renderResult?.({ ...result, details: result.details }, options, theme, context) ??
@@ -364,14 +364,13 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 		return box;
 	});
 	const renderResult = ((result, options, theme, context, footer?: string) => {
+		const view = isBackgroundDetails(result.details)
+			? renderJobs(result.details, options.expanded, theme, context.args)
+			: renderText(textOf(result), options.expanded, theme, context.isError);
+		if (!footer) return view;
 		const body = new Container();
-		const selectedId = (context.args as { id?: string } | undefined)?.id;
-		body.addChild(
-			result.details?.backgroundWork
-				? renderJobs(result.details, options.expanded, theme, selectedId)
-				: renderText(textOf(result), options.expanded, theme, context.isError),
-		);
-		if (footer) body.addChild(new Text(theme.fg("muted", footer.toLowerCase()), 2, 0));
+		body.addChild(view);
+		body.addChild(new Text(theme.fg("muted", footer.toLowerCase()), 2, 0));
 		return body;
 	}) satisfies NonNullable<ToolRenderers["renderResult"]>;
 	function registerTools() {
@@ -396,7 +395,7 @@ export function registerBackgroundWork(pi: ExtensionAPI) {
 						}),
 					),
 				}),
-				renderCall: (args, theme) => renderShellCommand(args.command ?? "…", "Monitor", theme),
+				renderCall: (args, theme, context) => renderJobCommand(args.command, context.expanded, theme),
 				renderResult,
 				async execute(id, args, signal, _update, context) {
 					monitorCalls.add(id);

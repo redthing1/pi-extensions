@@ -286,7 +286,7 @@ test("promotion preserves the original command timeout", async () => {
 	expect(getMessageText(completion)).toContain("before:preserved");
 });
 
-test("promoted receipt settles the native renderer and remains compact when expanded", async () => {
+test("promotion settles the native timer and folds the original command until expanded", async () => {
 	const { h } = await setup();
 	const { ToolExecutionComponent } = await import(
 		pathToFileURL(
@@ -301,7 +301,7 @@ test("promoted receipt settles the native renderer and remains compact when expa
 		const row = new ToolExecutionComponent(
 			"bash",
 			"render",
-			{ command: "fixture" },
+			{ command: "fixture\nprintf detail" },
 			{ argsComplete: true },
 			h.session.getToolDefinition("bash"),
 			{ requestRender() {} },
@@ -317,19 +317,21 @@ test("promoted receipt settles the native renderer and remains compact when expa
 				details: {
 					backgroundWork: {
 						receipt: "started",
-						jobs: [{ id: "7", label: "fixture", state: "running", preview: "", wake: true }],
+						jobs: [{ id: "7", label: "fixture", state: "running", preview: "", wake: false }],
 					},
 				},
 			},
 			false,
 		);
 		expect(vi.getTimerCount()).toBe(0);
+		const compact = row.render(80).join("\n").replace(/\x1b\[[0-9;]*m/g, "").trim();
+		expect(compact).toBe("• Background #7  fixture … · updates off");
 		row.setExpanded(true);
 		const text = row
 			.render(80)
 			.join("\n")
 			.replace(/\x1b\[[0-9;]*m/g, "");
-		expect(text).toMatch(/\$ fixture[^\n]*\n\s+↳ running in background · #7/);
+		expect(text.trim()).toMatch(/^• Background #7  fixture\n\s+printf detail · updates off$/);
 		expect(text).not.toContain("✓");
 		expect(text).not.toContain("Model instructions");
 		expect(vi.getTimerCount()).toBe(0);

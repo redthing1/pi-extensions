@@ -494,7 +494,7 @@ console.log(JSON.stringify(result));`)} `,
 			responseCorrect: scenario === "service" ? response === "synthetic-service-ok" : undefined,
 			serviceAlive: result.serviceAlive,
 			monitorStopped: monitoring ? result.jobAlive === false : undefined,
-			monitorVisible: monitoring ? /watching|Monitor #\d+ · update|monitoring/.test(tmux(["capture-pane", "-t", scenario, "-p", "-S", "-150"], env)) : undefined,
+			monitorVisible: monitoring ? /Monitor #\d+\b/.test(tmux(["capture-pane", "-t", scenario, "-p", "-S", "-150"], env)) : undefined,
 			usage: events.filter((r) => r.event === "assistant").map((r) => r.usage),
 		};
 		console.log(JSON.stringify(report));

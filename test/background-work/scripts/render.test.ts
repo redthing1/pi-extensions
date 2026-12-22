@@ -35,17 +35,28 @@ function render(details: BackgroundDetails, expanded = false, width = 60) {
 	return clean(lines.join("\n"));
 }
 
-test("receipt is a compact launch event, without a completed-command claim or model instructions", async () => {
-	const text = await render({ backgroundWork: { jobs: [{ ...view, state: "running" }], receipt: "started" } });
-	expect(text).toContain("running in background · #7");
-	expect(text).not.toContain("completed");
-	expect(text).not.toContain("output line");
-	expect(text).not.toContain("end this turn");
+test("launch shows the command and job id once", () => {
+	const job = { ...view, state: "running" as const };
+	expect(render({ backgroundWork: { jobs: [job], receipt: "started" } })).toBe("Background #7  run checks");
+});
+
+test("narrow launches move the command and its status together", () => {
+	const job = { ...view, id: "661", label: "sleep 45\necho done", state: "running" as const, wake: false };
+	const text = render({ backgroundWork: { jobs: [job], receipt: "started" } }, false, 34);
+	expect(text).toBe("Background #661\n  sleep 45 … · updates off");
+});
+
+test.each([24, 60, 100])("long muted launches keep the command folded and status visible at width %s", (width) => {
+	const job = { ...view, id: "661", label: "bun run " + "checks ".repeat(30), state: "running" as const, wake: false };
+	const text = render({ backgroundWork: { jobs: [job], receipt: "started" } }, false, width);
+	expect(text).toContain("Background #661");
+	expect(text).toContain("… · updates off");
+	expect(text.split("\n").length).toBeLessThanOrEqual(2);
 });
 
 test.each([24, 60, 100])("monitor distinguishes launch, active event and current status at width %s", (width) => {
 	const monitor = { ...view, monitor: true, state: "running" as const, preview: "Build ready" };
-	expect(render({ backgroundWork: { jobs: [monitor], receipt: "started" } }, false, width)).toContain("watching");
+	expect(render({ backgroundWork: { jobs: [monitor], receipt: "started" } }, false, width)).toContain("Monitor #7");
 	expect(render({ backgroundWork: { jobs: [monitor] } }, false, width)).toContain("monitoring");
 	const event = render({ backgroundWork: { jobs: [{ ...monitor, event: true }] } }, false, width);
 	expect(event).toContain("Monitor #7");
@@ -72,16 +83,12 @@ test.each([
 	["steering", "wait ended for incoming input"],
 ] as const)("%s receipt is distinct from launch and completion", (receipt, label) => {
 	const text = render({ backgroundWork: { jobs: [{ ...view, state: "running", wake: false }], receipt } });
-	expect(text).toContain(label);
-	expect(text).toContain("automatic updates off");
-	expect(text).not.toContain("Started");
-	expect(text).not.toContain("completed");
+	expect(text.trim()).toBe(`↳ ${label} · #7 · updates off`);
 });
 
 test("failures and muted jobs retain their distinct state", async () => {
 	const text = await render({ backgroundWork: { jobs: [{ ...view, state: "failed", exitCode: 7, wake: false }] } });
-	expect(text).toContain("Background #7 · failed · exit 7");
-	expect(text).toContain("automatic updates off");
+	expect(text.split("\n")[0].trim()).toBe("✗ Background #7 · failed · exit 7 · updates off");
 });
 
 test("failed jobs keep output neutral and emphasize only the outcome and diagnostic", () => {
